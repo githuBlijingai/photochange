@@ -1,0 +1,23 @@
+# 本地环境与运行时（不入库）
+.env
+.venv/
+.smoke/
+target/
+sessions/
+renders/
+memory/
+__pycache__/
+*.pyc
+*.log
+
+# 模型入库（其他机器的 agent 才能直接跑），但排除超限文件与运行时产物
+models/_*.png
+models/usage.json
+models/retouch/joint_20210926.pth
+models/hf/xet/
+models/hf/.agent_harnesses.json
+models/hf/hub/.locks/
+
+# 系统文件
+.DS_Store
+Thumbs.db

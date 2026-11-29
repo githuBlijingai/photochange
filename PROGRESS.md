@@ -1,0 +1,177 @@
+# 实施进度
+
+对照 `PLAN.md` 第 10 节的 17 个阶段。每完成一个阶段更新一次，不攒到最后。
+
+状态：✅ 完成并验证 / 🚧 进行中 / ⬜ 未开始
+
+> 需要"一眼看清走到哪、还剩什么"时看 [docs/10-status.md](docs/10-status.md)（里程碑快照）。
+> 仓库：<https://github.com/githuBlijingai/photochange>（文档与模型一并入库，其他机器的 agent 可直接拉取开发）。
+
+| 阶段 | 内容 | 状态 | 验证证据 |
+|---|---|---|---|
+| 1 | Rust workspace + 配置 + 会话 + 守卫骨架 | ✅ | `cargo build` 通过（0 warning）；`cargo test` 35 项全过；冒烟：`/health`、`POST /session`、`GET /session/{id}`、`undo` 空栈回 409、未实现端点回 501、`../../..` 逃逸回 403、不存在文件回 404 |
+| 2 | worker 协议 + 模型池骨架 | ✅ | `cargo test` 42 单测 + 6 集成全过；Python 11 项池测试全过；冒烟：`/health` worker=ready/device=cpu、`/pool` 480/4096MB、`/pool/pin`、`/pool/release` 生效；崩溃 4 秒内重启、脏 stdout 不崩、超时正确报错 |
+| 3 | 确定性 QC + gate | ✅ | Python 38 项测试全过；Rust 63 单测 + 7 集成；2048×1365 全量 425ms（<1s）；改 1 像素报 1、高斯模糊 oversmooth 掉到 <0.55、注入接缝 >1.35；`GET /qc/{id}` 与 `POST /diff` 真服务跑通，meta.json 记住 last_qc |
+| 4 | 超分模块 | ✅ | 512→2048 严格 2048×2048；seam pass(1.0)；峰值 1088MB（<6GB）；**242.8s/张**（4 核，需真实权重）；Python 54 项、Rust 63 单测 + 7 集成；真模型 E2E 66.6s 通过（`-- --ignored`） |
+| 5 | 磨皮模块 | ✅ | 尺寸不变、ROI 外 0 改动、oversmooth 1.01（≥0.55）、3.0s/张；无脸 422 `no_face`、gate reject 422 且 0 产物；Python 71 项、Rust 63 单测 + 7 集成；真模型用例 2.2s 通过；线程数统一由 hardware 模块按物理核配置（4 线程） |
+| 6 | 美白 + 影调/色彩算子 | ✅ | `whiten` 512×512 尺寸不变、mask 外 **0** 像素改动（自动 QC 与 `GET /qc` 双确认）、plaster 0.254、color_shift 1.531、0.18s；眼睛/嘴唇 mask=0；`strength=0` 时 changed_px=0；暖光样例 r/b=2.15 → factor 0.60、applied 0.21 并带警告；Python 97 项（新增 24）、Rust 75 单测 + 8 集成全过、0 warning；`/whiten`、`/op`（brighten/curve/hsl/box/whiten=0）、undo 后 QC 仍带 mask、失败退配额、未开放算子 501 |
+| 7 | 牙齿美白 + 眼白亮眼 | ✅ | FaceMesh 478 点 + 虹膜（4.7MB ONNX，6.7ms/脸）；牙齿 mask 145px/嘴区 25.6%、L +6.35、b -1.08、ROI 外 0；眼白 L +3.25、a/b 漂移 <0.1、ROI 外 0；闭嘴样例 422 `no_teeth` 且 0 产物/0 配额；Python 107 项、Rust 75 单测 + 9 集成全过、0 warning；HTTP 冒烟含 `/pool` facemesh hot、undo 后 mask 保留 |
+| 8 | 定位 + oneclick | ⬜ | |
+| 9 | 常驻池 + 队列 | ⬜ | |
+| 10 | 质量评估 + FaceMesh | ⬜ | |
+| 11 | 身份一致性 | ⬜ | |
+| 12 | 人脸修复（agent 决定） | ⬜ | |
+| 13 | HTTP API + rt CLI + undo | ⬜ | |
+| 14 | 终端向导 | ⬜ | |
+| 15 | Pi 接入 + 裁片自检闭环 | ⬜ | |
+| 16 | 端到端 + 阈值标定 | ⬜ | |
+| 17 | **记忆层** | ✅ | `cargo test` 63 单测 + 6 集成全过；Python 17 项全过；冒烟：冷启动 `available=false`、同标签记录 3 次后 `advisory_only=false`、同图二次进入命中指纹+经验、`/memory/stats` 与 `rollback` 正确、`memory/` 里 grep 不到 base64 与 sessions 路径；细节见 [docs/03-memory.md](docs/03-memory.md) |
+
+## 加固轮（阶段 5 之后）
+
+按错误类型做的第二轮排查，详见 [docs/07-hardening.md](docs/07-hardening.md)。
+修掉 6 个：多脸取错对象、断连产物悬空、同会话并发交错、undo 后 mask 残留、
+超分 tile 网格未落盘导致从没查过接缝、尺寸变化仍比逐像素。
+
+## 阶段 7 交付物（牙齿 + 眼白）
+
+```
+worker/whiten_worker/landmarks.py      FaceMesh 478 点 + 虹膜 + pose（cv2.dnn）
+worker/whiten_worker/teeth.py          牙齿/眼白/嘴唇 mask（纯几何 + HSV）
+worker/tests/test_teeth.py             10 项（对齐、落点、降级、区域、只动 L）
+worker/whiten_worker/ops.py            teeth_whiten / eye_brighten 算子
+worker/whiten_worker/loaders.py        facemesh 池加载器
+worker/whiten_worker/__main__.py       landmarks 方法、op 接入 FaceMesh
+backend/src/error.rs                   no_teeth/no_sclera/landmark_failed → 422
+backend/tests/worker_integration.rs    +teeth_and_eyes_end_to_end
+models/facemesh/face_landmarker_478.onnx   4.7MB（Apache-2.0）
+samples/smile_cc0.jpg                  张嘴样例（Wikimedia Commons, CC0）
+docs/09-teeth-eyes.md  docs/img/teeth-mask.png  docs/img/eye-mask.png
+```
+
+## 阶段 6 交付物（美白 + 影调/色彩算子）
+
+```
+worker/whiten_worker/ops.py             区域掩膜、16 个算子入口、精确合成
+worker/whiten_worker/whiten.py          美白算法、光源估计、导向滤波
+worker/tests/test_ops.py                24 项（strength=0、掩膜外零改动、五官排除、光源、方向）
+worker/whiten_worker/__main__.py        whiten / op 方法
+backend/src/guard.rs                    implemented()/signed()/default_strength、退款
+backend/src/api.rs                      POST /whiten、POST /op、自动 QC
+backend/src/session.rs                  faces_data、产物级 mask、undo 按序号保留
+backend/tests/worker_integration.rs     +whiten_and_ops_end_to_end
+samples/face_test_warm.jpg              暖光样例（由 face_test 压蓝通道派生）
+docs/08-whiten-ops.md
+```
+
+## 阶段 5 交付物（磨皮）
+
+```
+worker/whiten_worker/models/retouch.py                混合图推理 + ROI 粘贴 + mask 落盘
+worker/whiten_worker/models/vendor/skin_retouch/      UNet 结构与 ROI 工具（ModelScope, Apache-2.0）
+worker/whiten_worker/faces.py                        YuNet 人脸检测（OpenCV 5 已无 Haar）
+worker/whiten_worker/hardware.py                     物理核数与 torch 线程（统一入口）
+worker/tests/test_hardware.py                        4 项（含"禁止再猜线程数"的源码扫描）
+worker/tools/retouch_bench.py                        验收脚本
+worker/tests/test_retouch.py                         8 项（含真模型用例，WHITEN_RUN_SLOW=1）
+backend/src/api.rs                                   POST /analyze、POST /retouch
+docs/06-retouch.md
+```
+
+模型：`models/retouch/pytorch_model.pt`（53MB，磨皮）、`joint_20210926.pth`（227MB，阶段 6 去瑕疵）、
+`models/face_detection/`（YuNet 230KB）。
+
+## 阶段 4 交付物（超分）
+
+```
+worker/whiten_worker/models/sr_swin2sr.py  分块推理 + 羽化拼接 + 物理核线程
+worker/tools/upscale_bench.py              验收/基准脚本（Win/Linux 通用）
+worker/requirements.txt                    固定版本，Linux x86 实跑验证
+worker/tests/test_sr.py                    16 项（几何/覆盖/接缝/尺寸）
+backend/src/api.rs                         POST /upscale（配额 1 次，失败撤回产物）
+backend/tests/worker_integration.rs        +upscale_end_to_end（#[ignore]，需真模型）
+docs/05-sr.md
+```
+
+## 阶段 3 交付物（QC + gate）
+
+```
+worker/whiten_worker/imageio.py    中文路径安全读写
+worker/whiten_worker/metrics.py    清晰度/高频/噪声/截断/肤色掩膜/ΔE00/PSNR/SSIM
+worker/whiten_worker/qc.py         9 项检查 + 建议映射
+worker/whiten_worker/gate.py       三档门禁（pass/warn/reject）
+worker/tests/test_qc.py            21 项（含性能与 ROI 零容差）
+backend/src/api.rs                 GET /qc/{id}、POST /diff
+backend/tests/worker_integration.rs  +qc_runs_without_any_model
+docs/04-qc.md
+```
+
+## 阶段 17 交付物（记忆层）
+
+```
+backend/src/memory/mod.rs      门面：hints / record / stats / rollback
+backend/src/memory/store.rs    三个文件：指纹、经验、任务行；原子写、坏文件不阻断
+backend/src/memory/hints.rs    条件匹配、置信度、advisory 降级
+worker/whiten_worker/fingerprint.py   pHash 指纹（cv2，中文路径安全）
+worker/tests/test_fingerprint.py      亮度不变性/结构区分性测试
+docs/03-memory.md              设计说明与踩坑
+```
+
+## 阶段 2 交付物
+
+```
+backend/src/worker/protocol.rs   协议解析（响应/进度/脏行）+ 超时表
+backend/src/worker/mod.rs        子进程生命周期、写队列、oneshot 表、重启、/health 状态
+backend/tests/worker_integration.rs  6 项真进程集成测试
+worker/whiten_worker/__main__.py JSONL 主循环 + 方法分发表
+worker/whiten_worker/protocol.py stdout 劫持 + 协议原语
+worker/whiten_worker/config.py   池参数（环境变量覆盖）
+worker/whiten_worker/registry.py 设备探测 + 10 个模型规格
+worker/whiten_worker/loaders.py  加载器注册表（当前全是桩）
+worker/whiten_worker/models/pool.py 常驻池：预算/槽位/TTL/评分/用量持久化
+worker/tests/test_pool.py        11 项池逻辑测试
+```
+
+## 阶段 1 交付物
+
+```
+Cargo.toml                     workspace + 共享依赖
+backend/Cargo.toml             lib + 3 bins（whiten-server / rt / whiten-setup）
+backend/src/lib.rs
+backend/src/config.rs          Config、RestorePolicy 三态、目录装配
+backend/src/error.rs           AppError → {"error":{code,message,hint}}，码表稳定
+backend/src/guard.rs           PathGuard、Op 白名单 21 个、Region、FaceSelector、
+                               强度钳制、curve 校验、Quota 五类额度
+backend/src/session.rs         会话/产物/指针/undo/几何重置/meta 原子写/尺寸探测
+backend/src/api.rs             health、session、undo + 10 个 pending 端点
+backend/src/bin/server.rs
+backend/src/bin/rt.rs          子命令契约（阶段 13 接真实调用）
+backend/src/bin/setup.rs       子命令契约（阶段 14 实现）
+.env.example  .gitignore
+```
+
+## 关键决策
+
+完整清单见 `docs/decisions.md`。这里只留最容易被忘记的几条：
+
+1. **`restore` 不进 `/op` 白名单**：21 个算子走 `/op`，人脸修复单独走 `POST /restore`，因为它有独立的预置条件（gate + identity 参照）和配额。
+2. **`..` 一律拒绝**：路径含父目录组件时直接 403，不依赖目标是否存在，行为可预测、不泄露文件是否存在。
+3. **图片尺寸由 Rust 只读文件头解析**（PNG IHDR / JPEG SOF），不依赖 worker，也不把整图读进内存。
+4. **meta.json 原子写**：先写 `.tmp` 再 rename。
+5. **未实现端点返回 501 而不是 404**：客户端能区分"路由写错"和"还没做"。
+6. **`std::sync::Mutex` 守卫绝不跨 `await`**：单线程 runtime 下会整条线程死锁（见 docs/02-worker.md）。
+7. **Python 侧启动即劫持 stdout**：模型代码里随手 print 也不会污染协议。
+
+## 环境说明
+
+本机（Linux）已把 rustc/cargo 1.100 装在 `DS Bot/.rustup` + `.cargo`
+（未改系统 PATH）。项目内 `.venv`（1.2GB）已装 numpy / opencv-python-headless /
+pillow / **torch 2.15.0+cpu** / transformers 5.24.1；Swin2SR 权重落在 `models/hf`（93MB）。
+
+目标双平台：**Windows x86_64 与 Linux x86_64 都要能跑**。目前已做的保证：
+路径全走 `np.fromfile/imdecode`（中文路径安全）、线程数按物理核、
+权重缓存固定在项目内 `models/hf`、无 shell 依赖。Windows 上还需验证的只有
+`.venv/Scripts/python.exe` 路径与 torch 安装源。
+
+目标运行环境仍是 Windows（`d:\美白\`），构建验证在 Linux 上做，Windows 相关代码
+（路径、icacls、长路径）要等到对应阶段再适配。
