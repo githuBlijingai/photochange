@@ -85,6 +85,7 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 
 - 已完成 15 个编号阶段（PLAN 1–14、17 记忆层）+ 一轮加固轮；阶段 15–16 待做。
 - 下一步：**阶段 15 Pi 接入 + 裁片自检闭环**。之后 16 端到端标定。
+- Windows exe 由 `.github/workflows/windows.yml` 构建（artifact `whiten-windows-x64`）；Windows 运行时尚未实机验证。
 - 外部权重不再要求用户手动下：见 `docs/18-auto-weights.md`（launch 前台下、server 后台下，失败才给手动步骤）。
 - 已知边角：`face_hash` 已实现但未接进记忆层、`attempts.jsonl` 未做；GPEN 权重 271MB 不入库；`/ground` 仍 501（D-038）；队列优先级带去重未做；向导的 Windows 路径未实机（Pi 用 stub 验证过 launch）；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
   Windows 未实机验证。

@@ -68,6 +68,9 @@ sessions/ renders/ memory/   运行时产物（不入库）
 whiten-setup launch
 ```
 
+Windows 预编译 exe 在 GitHub Actions 的 `whiten-windows-x64` artifact（push `main` 自动构建，
+也可在 Actions 页手动 `Run workflow`）。
+
 第一次启动会在**当前交互终端**里把缺的东西补齐，然后进入服务与 Pi：
 
 | 顺序 | 缺什么 | 做什么 |

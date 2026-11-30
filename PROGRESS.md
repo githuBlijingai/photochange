@@ -116,6 +116,27 @@ docs/17-wizard.md                   第 9 节：自安装、镜像、隔离
 本机按要求未启动服务；新增 setup 单测（Key 为空不算已配置），当前基线
 Rust 99 单测（lib 91 + rt 2 + setup 6）+ 30 集成（1 ignored）。
 
+## 增量：Windows exe 的 GitHub Actions 构建
+
+新增 `.github/workflows/windows.yml`：push `main`（backend/Cargo/workflow 变更）或手动
+`workflow_dispatch` 时在 `windows-latest` 上 `cargo build --release --locked --bins`，
+把 `whiten-server.exe`、`rt.exe`、`whiten-setup.exe` 和 README/AGENTS 打成
+`whiten-windows-x64.zip` 上传 artifact。
+
+实测（run <https://github.com/githuBlijingai/photochange/actions/runs/46375188522>）：约 2 分 16 秒
+成功；artifact 4.8MB，解压后三个文件均为 `PE32+ executable (console) x86-64`：
+
+| 文件 | 大小 |
+|---|---|
+| `whiten-server.exe` | 4.4MB |
+| `whiten-setup.exe` | 3.2MB |
+| `rt.exe` | 2.9MB |
+
+第一次跑失败（E0583 `file not found for module memory`）：`.gitignore` 里的 `memory/`
+把 `backend/src/memory/` 源码目录也忽略了，模块一直没进仓库，本地有文件所以 Linux 构建
+一直没暴露。改成 `/memory/` 并补提交 `backend/src/memory/{mod,hints,store}.rs`（5392749），
+第二次构建通过。
+
 ## 阶段 13 交付物（API 收口 + CLI + undo）
 
 ```
