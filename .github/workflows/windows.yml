@@ -1,0 +1,48 @@
+name: windows-x64
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bins
+
+      - name: Package exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/whiten-server.exe dist/
+          Copy-Item target/release/rt.exe dist/
+          Copy-Item target/release/whiten-setup.exe dist/
+          Copy-Item README.md dist/
+          Copy-Item AGENTS.md dist/
+          Compress-Archive -Path dist/* -DestinationPath whiten-windows-x64.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whiten-windows-x64
+          path: whiten-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
