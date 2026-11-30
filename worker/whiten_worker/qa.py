@@ -4,7 +4,10 @@
 
 1. **MUSIQ 只是参考分，不做通过/不通过闸门**——它是自然图像质量模型，
    对"磨皮过度"这类局部问题不敏感；
-2. 模型不可用时**降级而不是报错**：手工指标照样给分，只是标注 `degraded` 与原因。
+2. 权重缺失时**降级而不是报错**：手工指标照样给分，只是标注 `degraded` 与原因。
+
+MUSIQ 用本地 vendor 的实现（`models/vendor/musiq/`，源自 IQA-PyTorch，Apache-2.0），
+只依赖 torch，不需要 `pip install pyiqa`。
 
 手工分是我们自己的经验公式，和 MUSIQ 的 0–100 不是同一个尺度，阈值不能混用。
 """
@@ -94,38 +97,22 @@ def manual_score(img: np.ndarray, gray: np.ndarray, faces: list[dict] | None = N
 
 
 def load(spec: Any = None, models_dir: Any = None) -> dict[str, Any]:
-    """池加载器：MUSIQ（pyiqa）。装不上就让调用方降级，不要拖垮主流程。"""
-    try:
-        import pyiqa  # 可选依赖
-    except Exception as exc:  # noqa: BLE001 - 任何导入失败都意味着"不可用"
-        raise WorkerError(
-            "model_unavailable",
-            f"pyiqa 不可用，MUSIQ 无法加载：{exc}",
-            "MUSIQ 是可选增强；手工质量分仍然可用（见 docs/13-quality-gate.md）",
-        ) from exc
+    """池加载器：MUSIQ（本地 vendor 的纯 PyTorch 实现）。
 
-    try:
-        metric = pyiqa.create_metric("musiq", device="cpu", as_loss=False)
-    except Exception as exc:  # noqa: BLE001
-        raise WorkerError(
-            "model_unavailable",
-            f"MUSIQ 权重加载失败：{exc}",
-            "检查 models/ 下的缓存或网络；MUSIQ 只是参考分",
-        ) from exc
-    return {"metric": metric}
+    不用 `pip install pyiqa`：它的依赖会拉 `opencv-python`（抢 `cv2`）和
+    torchvision（与当前 torch 构建不兼容）。权重单独放在 `models/musiq/`。
+    """
+    import os
+
+    from .models.vendor import musiq
+
+    return musiq.load(models_dir or os.environ.get("WHITEN_MODELS_DIR"))
 
 
 def _musiq_score(handle: dict[str, Any], img: np.ndarray) -> float:
-    import torch
+    from .models.vendor import musiq
 
-    metric = handle.get("metric")
-    if metric is None:
-        raise RuntimeError("MUSIQ 句柄为空")
-    rgb = img[:, :, ::-1].astype(np.float32) / 255.0
-    tensor = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0)
-    with torch.inference_mode():
-        value = metric(tensor)
-    return float(np.asarray(value.detach().cpu()).reshape(-1)[0])
+    return musiq.score(handle, img)
 
 
 def assess(

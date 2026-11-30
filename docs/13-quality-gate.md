@@ -19,7 +19,7 @@
 
 | 字段 | 说明 |
 |---|---|
-| `score` | 0–100。`score_source=musiq` 时是 MUSIQ 分，否则是手工分 |
+| `score` | 0–100。`score_source=musiq` 时是 MUSIQ 分（KonIQ 尺度），否则是手工分 |
 | `score_source` | `musiq` / `manual` |
 | `degraded` + `degraded_reason` | 没跑成 MUSIQ 时为 true，并写清原因 |
 | `manual` | 手工分、四个分量、归一化值、权重、人脸占比 |
@@ -49,18 +49,44 @@ score = 100 × (0.40·sharpness + 0.25·noise + 0.20·clipping + 0.15·contrast)
 | `face_test.jpg` | **89.1** | 387.14 |
 | 同图高斯模糊 (sigma=3) | **54.7** | 3.22 |
 
-### MUSIQ 为什么是"可选"
+### MUSIQ：vendor 进来，不装 pyiqa
 
-按 PLAN 用 `pyiqa`。实际试装发现两个硬问题：
+一开始按 PLAN 装 `pyiqa`，装不上：它的依赖会拉 `opencv-python`（**非 headless**，
+和项目的 headless 版抢 `cv2`），而 `--no-deps` 装 pyiqa + `torchvision==0.29.2`
+之后 `import torchvision` 直接报 `operator torchvision::nms does not exist`
+（与 torch 2.15.0+cpu 二进制不兼容）。
 
-1. `pyiqa` 的依赖里有 `opencv-python`（**非 headless**）——会和项目的
-   `opencv-python-headless` 抢同一个 `cv2`，正是我们一直在躲的那种坑；
-2. `pip install --no-deps pyiqa` + `torchvision==0.29.2` 之后，
-   `import torchvision` 直接报 `RuntimeError: operator torchvision::nms does not exist`
-   ——这个 torch 构建（2.15.0+cpu）与 PyPI 上的 torchvision 轮子二进制不兼容。
+但 MUSIQ 的网络代码本身是**纯 PyTorch**，卡住的只是打包依赖。所以直接把
+IQA-PyTorch 里 MUSIQ 相关代码 vendor 进来：
 
-所以按 PLAN 的风险预案降级：`qa.py` 留着 pyiqa 后端（`load()` 里动态 import），
-装得上就用，装不上就手工分 + 原因。要试装的话建议**单独 venv**，别动主环境。
+```
+worker/whiten_worker/models/vendor/musiq/
+  arch.py        ← pyiqa/archs/musiq_arch.py（去掉 registry 与权重 URL 表）
+  padding.py     ← pyiqa/matlab_utils/padding.py
+  multiscale.py  ← pyiqa/data/multiscale_trans_util.py
+  util.py        ← pyiqa/archs/arch_util.py 里的 dist_to_mos
+  __init__.py    ← load() / score()，只依赖 torch
+```
+
+（Apache-2.0，文件头写明来源。）权重单独放 `models/musiq/musiq_koniq_ckpt-e95806b9.pth`，
+104MB **超过 GitHub 单文件上限，不入库**，`qa.load()` 里写着下载地址：
+
+```
+https://huggingface.co/chaofengc/IQA-PyTorch-Weights/resolve/main/musiq_koniq_ckpt-e95806b9.pth
+```
+
+实测（4 核 CPU）：
+
+| 项 | 结果 |
+|---|---|
+| 加载 | 1.6s（104MB） |
+| 单张推理（512×512） | 1.4s |
+| `face_test.jpg` | **68.76** |
+| 同图高斯模糊 (sigma=3) | **18.57** |
+| `smile_cc0.jpg` | **74.32** |
+
+KonIQ 尺度、越高越好；它**仍然只是参考分**，不作闸门。权重缺失时 `qa.load()`
+抛 `model_unavailable`，`quality` 自动降级为手工分并写原因——这条路径有测试覆盖
 
 ## 2. 姿态接进 gate
 
@@ -90,10 +116,10 @@ GET /metrics/{id}
   "image_id": "…",
   "image": "…/artifacts/02_whiten.png",
   "quality": {
-    "score": 89.1, "score_source": "manual",
-    "degraded": true, "degraded_reason": "pyiqa 不可用…",
+    "score": 68.76, "score_source": "musiq",
+    "degraded": false, "degraded_reason": null,
     "manual": {"score": 89.1, "components": {...}, "weights": {...}, "face": {...}},
-    "musiq": null, "width": 512, "height": 512
+    "musiq": {"score": 68.76}, "width": 512, "height": 512
   }
 }
 ```
@@ -104,15 +130,18 @@ GET /metrics/{id}
 
 ## 4. 测试
 
-- Python 131 项（新增 8 项）：`qa` 六项（清晰>模糊、分数有界、无 MUSIQ 降级、
-  MUSIQ 推理失败回落、有 MUSIQ 时用 MUSIQ 并检查 NCHW 输入、人脸占比）、
+- Python 133 项（新增 10 项）：`qa` 八项（清晰>模糊、分数有界、无 MUSIQ 降级、
+  MUSIQ 推理失败回落、有 MUSIQ 时用 MUSIQ 并检查 NCHW 输入、人脸占比，
+  以及真权重两项：清晰图比模糊图高 20 分以上、分数落在 KonIQ 尺度）、
   gate 两项（外部 pose 生效、眯眼 warn）。
 - Rust 78 单测 + **18 集成**：`analyze_wires_facelandmark_pose_into_the_gate`、
   `metrics_degrades_to_manual_score_without_musiq`。
 
 ## 5. 还留在后面
 
-- MUSIQ 装上之后要**回标**：手工分与 MUSIQ 分不是同一把尺子，阶段 16 标定时
-  两者都要写进 SKILL.md 的阈值表，不能混用。
+- **两把尺子要分开标定**：MUSIQ（KonIQ 尺度）与手工分不是同一把尺子，阶段 16
+  写进 SKILL.md 的阈值表时必须各写各的，不能混用。
+- MUSIQ 权重 104MB 没入库（超 GitHub 单文件上限），新机器要按上面的地址下；`/metrics`
+  在没有权重时自动降级，不会坏。
 - `pose` 目前只 warn；要不要对"极端偏侧 + 牙齿/眼白"直接 reject，等阶段 16
   用真实失败样例决定。

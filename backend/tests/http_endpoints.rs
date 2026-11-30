@@ -373,7 +373,7 @@ async fn analyze_wires_facelandmark_pose_into_the_gate() {
 }
 
 #[tokio::test]
-async fn metrics_degrades_to_manual_score_without_musiq() {
+async fn metrics_reports_quality_with_or_without_musiq() {
     let Some((_dir, state)) = setup().await else {
         return;
     };
@@ -382,15 +382,26 @@ async fn metrics_degrades_to_manual_score_without_musiq() {
     let (status, body) = call(&state, "GET", &format!("/metrics/{id}"), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let quality = &body["quality"];
-    assert_eq!(quality["score_source"], "manual", "{quality}");
-    assert_eq!(quality["degraded"], true, "没装 MUSIQ 时必须标注降级：{quality}");
-    assert!(
-        quality["degraded_reason"].as_str().unwrap_or("").contains("MUSIQ"),
-        "{quality}"
-    );
-    let score = quality["manual"]["score"].as_f64().unwrap();
+    let source = quality["score_source"].as_str().expect("必须有来源");
+    let score = quality["score"].as_f64().unwrap();
     assert!(score > 0.0 && score <= 100.0, "{quality}");
-    assert!(quality["musiq"].is_null());
+    match source {
+        // 有权重：MUSIQ 分数，降级标志必须是 false
+        "musiq" => {
+            assert_eq!(quality["degraded"], false, "{quality}");
+            assert!(quality["musiq"]["score"].is_number(), "{quality}");
+        }
+        // 没权重：手工分，必须写明原因
+        "manual" => {
+            assert_eq!(quality["degraded"], true, "{quality}");
+            assert!(
+                quality["degraded_reason"].as_str().unwrap_or("").contains("MUSIQ"),
+                "{quality}"
+            );
+            assert!(quality["musiq"].is_null());
+        }
+        other => panic!("未知的 score_source：{other}"),
+    }
 
     // 检查类端点只占检查额度，不动变更额度。
     let (_, session) = call(&state, "GET", &format!("/session/{id}"), json!({})).await;

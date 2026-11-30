@@ -15,6 +15,7 @@ __pycache__/
 models/_*.png
 models/usage.json
 models/retouch/joint_20210926.pth
+models/musiq/*.pth
 models/hf/xet/
 models/hf/.agent_harnesses.json
 models/hf/hub/.locks/

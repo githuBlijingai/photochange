@@ -49,7 +49,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         ModelSpec("face_parsing", 60, 0.6, note="人脸部件 19 类"),
         ModelSpec("grounding_dino", 690, 0.0, note="开放词汇定位，懒加载不预热"),
         ModelSpec("sam", 300, 0.0, note="SlimSAM 开放词汇分割，懒加载不预热"),
-        ModelSpec("musiq", 90, 0.5, note="质量评估，只作参考分"),
+        ModelSpec("musiq", 104, 0.5, note="MUSIQ 质量评估，只作参考分"),
         ModelSpec("facemesh", 10, 0.5, note="468 点 + 虹膜"),
         ModelSpec("arcface", 13, 0.6, pinned=True, note="身份一致性闸门，始终热"),
         ModelSpec("gpen", 1070, 0.0, note="生成式人脸修复，agent 决定"),

@@ -26,14 +26,14 @@
 | 7 | 牙齿美白 + 眼白亮眼（FaceMesh 478 点 + 虹膜） |
 | 8 | 部件定位（BiSeNet 19 类）+ oneclick（每步 QC 通过才提交） |
 | 9 | 常驻池与队列：按评分预热、TTL 巡检、QC 独立快通道 |
-| 10 | 质量评估（MUSIQ 可选 + 手工分）+ 姿态接进门禁 |
+| 10 | 质量评估（MUSIQ + 手工分兜底）+ 姿态接进门禁 |
 | 17 | 记忆层（三层记忆、pHash 指纹、n<3 只展示不推荐） |
 | 加固轮 | 修 6 个静默错误（多脸取错对象、断连产物悬空、并发交错等） |
 
 待做 **6 个**：11 身份一致性 →
 12 人脸修复 → 13 API 收口+rt CLI+undo → 14 终端向导 → 15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `78` 单测 + `18` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `131` 项。
+测试基线：Rust `78` 单测 + `18` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `133` 项。
 
 ## 目录结构
 
@@ -85,6 +85,7 @@ Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-pyth
 | `models/face_detection/face_detection_yunet_2023mar.onnx` | 230KB | YuNet 人脸检测 | ✅ |
 | `models/hf/hub/**`（Swin2SR） | 93MB | 超分（HF 缓存目录结构，snapshots 是指向 blobs 的相对软链） | ✅ |
 | `models/face_parsing/face_parser_bisenet.onnx` | 53MB | 部件定位（BiSeNet 19 类） | ✅ |
+| `models/musiq/musiq_koniq_ckpt-e95806b9.pth` | 104MB | MUSIQ 质量分（vendor 的纯 torch 实现） | ❌ 超过 GitHub 单文件 100MB，`qa.load()` 里写了下载地址 |
 | `models/retouch/joint_20210926.pth` | 218MB | ModelScope 去瑕疵（`blemish_remove`，阶段未完成） | ❌ 超过 GitHub 单文件 100MB 限制，按下方方式自取 |
 | `models/retouch/vendor`、`ms_wrapper.py` | 小 | 磨皮/去瑕疵推理封装（Apache-2.0） | ✅ |
 

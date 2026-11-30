@@ -264,3 +264,16 @@
   越界结论是 **warn**（偏侧脸仍可磨皮/美白，只是部件定位会偏）。
 - 代价：每次 analyze 多 6.7ms 与一次 FaceMesh 加载；换来的是门禁第一次真正
   "有数可依"，而不是永远 skipped。
+
+## D-031 MUSIQ 改为 vendor 实现（取代 D-029 的"不可用"结论）
+
+- 背景：D-029 的结论是"pyiqa 装不上，所以 MUSIQ 只能可选"。复核后发现卡住的只是
+  **打包依赖**：MUSIQ 网络本身只依赖 torch。`pyiqa` 的 arch 代码里
+  `arch_util` 顺手 import 了 torchvision 与 huggingface_hub，才把整个包带崩。
+- 决定：把 IQA-PyTorch 的 MUSIQ 实现 vendor 进
+  `worker/whiten_worker/models/vendor/musiq/`（arch/padding/multiscale/util 四个文件，
+  Apache-2.0，保留来源说明），权重单独放 `models/musiq/`（104MB，不入库，`qa.load()`
+  里写着下载地址）。`qa.load()` 不再 import pyiqa。
+- 代价：多 600 多行第三方代码要跟上游对（版本钉在 pyiqa 0.1.17）；换来的是
+  MUSIQ 真的可用（68.76 vs 模糊 18.57，1.4s/张），且环境不需要 torchvision /
+  opencv-python。权重缺失时仍按 D-029 的规则降级为手工分。

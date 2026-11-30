@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-030，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-031，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -33,9 +33,12 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r worker/requirements.txt
 
-# 3) 模型：仓库已带 5 个权重（含 53MB 部件定位），只缺 218MB 的 joint_20210926.pth
-#    （ModelScope iic/cv_unet_skin_retouching_torch → models/retouch/joint_20210926.pth）
-#    缺它只影响未实现的 blemish_remove。
+# 3) 模型：仓库带 5 个权重（含 53MB 部件定位）。另外两个超 GitHub 单文件上限，按需自取：
+#    - models/musiq/musiq_koniq_ckpt-e95806b9.pth（104MB，MUSIQ 质量分）
+#      https://huggingface.co/chaofengc/IQA-PyTorch-Weights/resolve/main/musiq_koniq_ckpt-e95806b9.pth
+#    - models/retouch/joint_20210926.pth（218MB，去瑕疵，阶段未实现）
+#    ModelScope iic/cv_unet_skin_retouching_torch
+#    缺 MUSIQ 时 /metrics 自动降级为手工分，不阻断。
 ```
 
 Windows 上把 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。
@@ -52,12 +55,13 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 78 单测 + 18 集成（1 ignored）、0 warning；Python 131 项（1 skipped）。
+当前基线：Rust 78 单测 + 18 集成（1 ignored）、0 warning；Python 133 项（1 skipped）。
 
 ## 千万不要提交
 
 `.venv/`、`target/`、`sessions/`、`renders/`、`memory/`（运行时经验库）、`.smoke/`、`__pycache__/`、
-`models/_*.png`（调试输出）、`models/usage.json`、`models/retouch/joint_20210926.pth`（218MB 超 GitHub 单文件限制）。
+`models/_*.png`（调试输出）、`models/usage.json`、`models/retouch/joint_20210926.pth`（218MB）、
+`models/musiq/*.pth`（104MB）——后两个超 GitHub 单文件上限，`.gitignore` 已排除。
 这些都在 `.gitignore` 里，别用 `git add -f` 加上去。
 
 ## 开发约定

@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from whiten_worker import imageio, qa
+from whiten_worker.models.vendor import musiq as musiq_impl
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -64,7 +65,7 @@ class ManualScoreTest(unittest.TestCase):
 
         got = qa.assess(
             str(ROOT / "samples" / "face_test.jpg"),
-            musiq={"metric": Boom()},
+            musiq={"model": Boom()},
         )
         self.assertTrue(got["degraded"])
         self.assertEqual(got["score_source"], "manual")
@@ -80,7 +81,7 @@ class ManualScoreTest(unittest.TestCase):
                 return torch.tensor([[72.5]])
 
         fake = Fixed()
-        got = qa.assess(str(ROOT / "samples" / "face_test.jpg"), musiq={"metric": fake})
+        got = qa.assess(str(ROOT / "samples" / "face_test.jpg"), musiq={"model": fake})
         self.assertFalse(got["degraded"])
         self.assertEqual(got["score_source"], "musiq")
         self.assertEqual(got["score"], 72.5)
@@ -95,6 +96,38 @@ class ManualScoreTest(unittest.TestCase):
         )
         self.assertEqual(got["manual"]["face"]["short_side"], 200.0)
         self.assertGreater(got["manual"]["face"]["ratio"], 0.3)
+
+
+@unittest.skipUnless(
+    (ROOT / "models" / "musiq" / musiq_impl.WEIGHT_NAME).exists(),
+    "没有 MUSIQ 权重（models/musiq/，104MB，未入库）",
+)
+class RealMusiqTest(unittest.TestCase):
+    """真权重的 MUSIQ：KonIQ 尺度，越高越好。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        os.environ.setdefault("WHITEN_MODELS_DIR", str(ROOT / "models"))
+        cls.handle = qa.load()
+
+    def test_sharp_scores_much_higher_than_blurred(self) -> None:
+        img = imageio.imread(str(ROOT / "samples" / "face_test.jpg"))
+        sharp = qa.assess(str(ROOT / "samples" / "face_test.jpg"), musiq=self.handle)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "blur.png")
+            imageio.imwrite(path, cv2.GaussianBlur(img, (0, 0), 3.0))
+            blur = qa.assess(path, musiq=self.handle)
+        self.assertEqual(sharp["score_source"], "musiq")
+        self.assertFalse(sharp["degraded"])
+        self.assertGreater(sharp["score"], blur["score"] + 20)
+        self.assertGreater(sharp["score"], 40.0)
+        self.assertLess(blur["score"], 40.0)
+
+    def test_score_is_on_koniq_scale(self) -> None:
+        got = qa.assess(str(ROOT / "samples" / "smile_cc0.jpg"), musiq=self.handle)
+        self.assertGreater(got["score"], 0.0)
+        self.assertLess(got["score"], 100.0)
+        self.assertIsNotNone(got["musiq"])
 
 
 if __name__ == "__main__":
