@@ -49,7 +49,7 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 当前测试基线：
 
 - Rust：`75` 单测 + `9` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
-- Python：`107` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
+- Python：`112` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
 
 ## 3. 剩余：9 个编号阶段（8–16）
 

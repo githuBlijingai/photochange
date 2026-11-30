@@ -39,6 +39,11 @@
 证据：超分进行中 `GET /session` 显示 `pointer 0 / current original.png / staging {seq:1,upscale}`；
 中断连接后 `staging null`、`artifacts/` 空目录。Rust `78` 单测 + `9` 集成、0 warning。
 
+补丁（2026-11-29，D-024）：**卸载模型只清 handle，条目与统计保留**。原来 `release`/TTL/淘汰
+`pop()` 整个条目，历史 `uses` 跟着消失，评分与阶段 9 预热会选错对象；现在统一走 `_unload()`
+（`handle=None`、`state=cold`），重新加载原地复用条目、计数累加。冒烟：release 后
+`facemesh cold uses 1 / idle null`，再跑一次 `uses 2 / loads 2`。Python `112` 项。
+
 ## 阶段 7 交付物（牙齿 + 眼白）
 
 ```

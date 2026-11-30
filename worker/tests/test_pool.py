@@ -136,6 +136,86 @@ class PoolTest(unittest.TestCase):
         self.assertFalse(pool.is_hot("a"))
         self.assertFalse(pool.release("a"))
 
+    # ---------- 卸载只清 handle，条目与统计必须留下 ----------
+
+    def test_release_keeps_entry_and_counts(self) -> None:
+        pool, _ = make_pool(specs(("a", 100, 1.0)))
+        pool.ensure("a")
+        pool.ensure("a")
+        pool.ensure("a")
+        self.assertTrue(pool.release("a"))
+
+        entry = pool.get("a")
+        self.assertIsNotNone(entry, "卸载后条目必须还在，统计不能跟着消失")
+        self.assertEqual(entry.state, COLD)
+        self.assertIsNone(entry.handle)
+        self.assertEqual(entry.uses, 3)
+        self.assertEqual(pool.used_mb(), 0, "权重没释放干净")
+
+    def test_ttl_unload_keeps_counts(self) -> None:
+        pool, clock = make_pool(specs(("a", 100, 1.0)), ttl_seconds=900)
+        pool.ensure("a")
+        pool.ensure("a")
+        clock.advance(901)
+        self.assertEqual(pool.poll_ttl(), ["a"])
+
+        entry = pool.get("a")
+        self.assertEqual(entry.state, COLD)
+        self.assertIsNone(entry.handle)
+        self.assertEqual(entry.uses, 2)
+        self.assertEqual(pool.status()["stats"]["ttl_unloads"], 1)
+
+    def test_eviction_keeps_counts(self) -> None:
+        pool, clock = make_pool(
+            specs(("big", 3000, 1.0), ("small", 2000, 0.0)),
+            budget_mb=4096,
+            min_residency_seconds=0,
+        )
+        pool.ensure("big")
+        pool.ensure("big")
+        clock.advance(1)
+        pool.ensure("small")  # 预算不够，淘汰 low score 的 big
+
+        entry = pool.get("big")
+        self.assertIsNotNone(entry, "淘汰后条目必须还在")
+        self.assertEqual(entry.state, COLD)
+        self.assertIsNone(entry.handle)
+        self.assertEqual(entry.uses, 2)
+        self.assertEqual(pool.used_mb(), 2000)
+
+    def test_reload_continues_counts(self) -> None:
+        pool, _ = make_pool(specs(("a", 100, 1.0)))
+        pool.ensure("a")
+        pool.ensure("a")
+        pool.release("a")
+        reused = pool.ensure("a")
+        self.assertEqual(reused.uses, 3, "重新加载不能把历史次数清零")
+        self.assertEqual(pool.status()["stats"]["loads"], 2)
+
+    def test_load_failure_keeps_counts(self) -> None:
+        def bad_loader(spec):
+            raise RuntimeError("权重文件缺失")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "usage.json"
+            path.write_text(json.dumps({"a": {"uses_7d": 7, "uses": 9}}), encoding="utf-8")
+            clock = FakeClock()
+            pool = Pool(
+                specs={"a": ModelSpec("a", 100, 1.0)},
+                loader=bad_loader,
+                clock=clock,
+                usage_path=path,
+            )
+            with self.assertRaises(WorkerError) as ctx:
+                pool.ensure("a")
+            self.assertEqual(ctx.exception.code, "load_failed")
+            entry = pool.get("a")
+            self.assertIsNotNone(entry, "加载失败也不能丢掉历史计数")
+            self.assertEqual(entry.state, COLD)
+            self.assertIsNone(entry.handle)
+            self.assertEqual(entry.uses, 9)
+            self.assertFalse(pool.is_hot("a"))
+
     def test_usage_persisted_but_not_hot(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "usage.json"
@@ -146,6 +226,7 @@ class PoolTest(unittest.TestCase):
             self.assertIsNotNone(entry)
             self.assertEqual(entry.state, COLD)
             self.assertEqual(entry.uses_7d, 7)
+            self.assertEqual(entry.uses, 9, "总次数也要恢复")
             self.assertEqual(pool.used_mb(), 0)
 
             pool.ensure("a")

@@ -146,3 +146,32 @@ cd worker && ../.venv/bin/python -m unittest discover -s tests -t .   # 11 项
 
 注意 `has_torch=false`：本机没装 torch，所有加载器都是桩（`loaders.py`）。
 协议、池、重启全部验证过了，真模型只是往 `build_loaders()` 里填函数的事。
+
+## 后续修正：卸载只清权重，条目与统计必须留下（D-024）
+
+阶段 2 的 `release` / `poll_ttl` / `_evict_one` 都是 `self._entries.pop(name)`：模型一
+被释放，条目连同 `uses` / `uses_7d` 一起消失。后果是评分体系被悄悄破坏——一个用过
+100 次、因闲置被 TTL 降级的模型，下次加载时计数从 1 重新开始，`score()` 里的
+"近 7 天频率"永远上不去，前 3 预热和 LRU 淘汰都会选错对象。
+
+改成统一的 `_unload(name)`：**只清 `handle`、状态转 `COLD`，条目和计数原地保留**。
+`release` / `poll_ttl` / `_evict_one` 全部走它。
+
+顺带修了三处同源问题：
+
+1. `ensure()` 重新加载时不再 `pop` 重建，原地复用条目；加载失败也保留计数
+   （原来失败会把条目一起 pop 掉，等于"加载失败就抹掉历史"）。
+2. `_load_usage()` 恢复 `uses` 总次数（原来只恢复 `uses_7d`）。
+3. `status()` 里冷条目的 `idle_seconds` 返回 `null`——已卸载的模型没有"闲置时长"
+   可谈，原来会报一个从 `last_used=0` 算出来的天文数字。
+
+测试（`tests/test_pool.py` 新增 5 项，共 16 项）：释放/TTL/淘汰后 `uses` 不变、
+`handle` 为 None、`used_mb` 归零；重新加载后计数累加而不是重置；加载失败保留计数。
+
+真 HTTP 冒烟（18782）：
+
+| 步骤 | 结果 |
+|---|---|
+| `teeth_whiten` 首次 | `facemesh` hot，`uses 1` |
+| `POST /pool/release facemesh` | cold，`uses 1`，`idle_seconds null`，`hot []` |
+| 再跑 `teeth_whiten` | hot，`uses 2`，`loads 2` |

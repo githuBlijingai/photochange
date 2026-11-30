@@ -117,23 +117,24 @@ class Pool:
         self.poll_ttl()
         self._make_room(spec.size_mb, name)
 
-        # 冷条目里可能保留着从 usage.json 恢复的计数，重新加载不能把它们清零。
-        previous = self._entries.pop(name, None)
-        entry = Entry(
-            name=name,
-            size_mb=spec.size_mb,
-            state=LOADING,
-            loaded_at=now,
-            last_used=now,
-            uses=previous.uses if previous else 0,
-            uses_7d=previous.uses_7d if previous else 0,
-        )
-        self._entries[name] = entry
+        # 冷条目里保留着历史计数（包括从 usage.json 恢复的），重新加载不能清零，
+        # 所以原地复用条目，不 pop 重建。
+        entry = self._entries.get(name)
+        if entry is None:
+            entry = Entry(name=name, size_mb=spec.size_mb)
+            self._entries[name] = entry
+        entry.size_mb = spec.size_mb
+        entry.state = LOADING
+        entry.loaded_at = now
+        entry.last_used = now
+        entry.handle = None
         started = time.monotonic()
         try:
             entry.handle = self._loader(spec)
-        except Exception as exc:  # 加载失败不能把池带崩
-            self._entries.pop(name, None)
+        except Exception as exc:  # 加载失败不能把池带崩，也不能丢历史计数
+            entry.state = COLD
+            entry.loaded_at = 0.0
+            entry.handle = None
             from ..protocol import WorkerError
 
             raise WorkerError("load_failed", f"模型 {name} 加载失败：{exc}") from exc
@@ -148,12 +149,24 @@ class Pool:
         self._save_usage()
         return entry
 
-    def release(self, name: str) -> bool:
-        entry = self._entries.pop(name, None)
-        if entry is None:
+    def _unload(self, name: str) -> bool:
+        """释放权重但**保留条目与统计**：只清 handle、状态转 COLD。
+
+        历史使用次数是评分和"要不要预热"的依据（阶段 9）。如果卸载时把条目 pop 掉，
+        一个用过 100 次、闲置被降级的模型，下次加载会从 1 重新计数，评分永远上不去。
+        """
+        entry = self._entries.get(name)
+        if entry is None or entry.state != HOT:
             return False
         entry.handle = None
-        log(f"模型 {name} 已卸载")
+        entry.state = COLD
+        entry.loaded_at = 0.0
+        return True
+
+    def release(self, name: str) -> bool:
+        if not self._unload(name):
+            return False
+        log(f"模型 {name} 已卸载（计数保留）")
         return True
 
     def touch(self, name: str) -> None:
@@ -181,10 +194,9 @@ class Pool:
             if e.state != HOT or name in self._pinned:
                 continue
             if now - e.last_used >= self.ttl_seconds:
-                self._entries.pop(name, None)
-                e.handle = None
-                self._stats.ttl_unloads += 1
-                unloaded.append(name)
+                if self._unload(name):
+                    self._stats.ttl_unloads += 1
+                    unloaded.append(name)
         if unloaded:
             log(f"TTL 到期卸载：{', '.join(unloaded)}")
         return unloaded
@@ -212,7 +224,6 @@ class Pool:
         ]
 
     def _evict_one(self, *, allow_fresh: bool = False) -> bool:
-        now = self._clock()
         candidates = self._evictable()
         if not candidates and allow_fresh:
             # 常驻数量硬上限时，允许突破最短驻留（新模型等着进）
@@ -222,12 +233,10 @@ class Pool:
         if not candidates:
             return False
         victim = min(candidates, key=self.score)
-        self._entries.pop(victim.name, None)
-        victim.handle = None
+        score_before = self.score(victim)
+        self._unload(victim.name)
         self._stats.evictions += 1
-        log(f"预算/槽位不足，淘汰 {victim.name}（score={self.score(victim):.3f}，现占用 {self.used_mb()}MB）")
-        now_after = now
-        assert now_after >= 0
+        log(f"预算/槽位不足，淘汰 {victim.name}（score={score_before:.3f}，现占用 {self.used_mb()}MB）")
         return True
 
     def _make_room(self, need_mb: int, incoming: str) -> None:
@@ -284,7 +293,10 @@ class Pool:
                         "size_mb": e.size_mb,
                         "pinned": name in self._pinned,
                         "score": round(self.score(e), 4),
-                        "idle_seconds": round(now - e.last_used, 1),
+                        # 冷的条目没有"闲置时长"可谈：上次使用到现在的间隔没有意义。
+                        "idle_seconds": None
+                        if e.state != HOT
+                        else round(now - e.last_used, 1),
                         "uses": e.uses,
                     }
                 )
@@ -321,6 +333,7 @@ class Pool:
             if not isinstance(item, dict):
                 continue
             uses = int(item.get("uses_7d", 0) or 0)
+            total = int(item.get("uses", 0) or 0)
             self._entries.setdefault(
                 name,
                 Entry(
@@ -331,6 +344,7 @@ class Pool:
             )
             # 只恢复计数，不恢复"已加载"状态：重启后权重一定是冷的。
             self._entries[name].uses_7d = uses
+            self._entries[name].uses = total
 
     def _save_usage(self) -> None:
         path = self._usage_path
