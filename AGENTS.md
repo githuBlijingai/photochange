@@ -42,6 +42,7 @@ python3.12 -m venv .venv
 #      https://www.modelscope.cn/api/v1/models/iic/cv_gpen_image-portrait-enhancement/repo?Revision=master&FilePath=pytorch_model.pt
 #    缺 GPEN 时 /restore 返回 503，其它功能不受影响。
 #    缺 MUSIQ 时 /metrics 自动降级为手工分，不阻断。
+#    详细命令、大小与 SHA-256 见 README「手动下载的权重」。
 ```
 
 Windows 上把 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。

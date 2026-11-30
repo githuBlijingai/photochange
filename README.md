@@ -78,6 +78,10 @@ WHITEN_ROOT="$PWD" WHITEN_PORT=18780 WHITEN_WARMUP=off RUST_LOG=warn \
 Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-python-headless、transformers、psutil），
 不入库，按 `worker/requirements.txt` 重建。
 
+> **注意：有 3 个权重超过 GitHub 单文件 100MB 上限，不在仓库里。**
+> 克隆后分析/超分/磨皮/美白/牙齿/身份/CLI 都能直接用；**人脸修复（`/restore`）需要先手动下载 GPEN**，
+> 否则该端点返回 503。下载命令与 SHA-256 见 [手动下载的权重](#手动下载的权重)。
+
 ## 模型清单
 
 | 文件 | 大小 | 用途 | 是否入库 |
@@ -88,13 +92,40 @@ Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-pyth
 | `models/hf/hub/**`（Swin2SR） | 93MB | 超分（HF 缓存目录结构，snapshots 是指向 blobs 的相对软链） | ✅ |
 | `models/face_parsing/face_parser_bisenet.onnx` | 53MB | 部件定位（BiSeNet 19 类） | ✅ |
 | `models/arcface/w600k_mbf.onnx` | 13MB | 身份一致性（ArcFace，仅限非商用研究） | ✅ |
-| `models/gpen/pytorch_model.pt` | 271MB | 人脸修复（GPEN 512 生成器） | ❌ 超过 GitHub 单文件 100MB，按 [docs/15](docs/15-restore.md) 的地址自取 |
-| `models/musiq/musiq_koniq_ckpt-e95806b9.pth` | 104MB | MUSIQ 质量分（vendor 的纯 torch 实现） | ❌ 超过 GitHub 单文件 100MB，`qa.load()` 里写了下载地址 |
-| `models/retouch/joint_20210926.pth` | 218MB | ModelScope 去瑕疵（`blemish_remove`，阶段未完成） | ❌ 超过 GitHub 单文件 100MB 限制，按下方方式自取 |
+| `models/gpen/pytorch_model.pt` | 271MB | 人脸修复（GPEN 512 生成器） | ⬇️ **手动下载**（见下），缺了 `/restore` 返回 503 |
+| `models/musiq/musiq_koniq_ckpt-e95806b9.pth` | 104MB | MUSIQ 质量分（vendor 的纯 torch 实现） | ⬇️ **手动下载**（见下），缺了 `/metrics` 自动降级手工分 |
+| `models/retouch/joint_20210926.pth` | 218MB | ModelScope 去瑕疵（`blemish_remove`，阶段未完成） | ⬇️ **手动下载**（见下），缺了只影响未实现的 `blemish_remove` |
 | `models/retouch/vendor`、`ms_wrapper.py` | 小 | 磨皮/去瑕疵推理封装（Apache-2.0） | ✅ |
 
-`joint_20210926.pth` 取自 ModelScope `iic/cv_unet_skin_retouching_torch`，放到
-`models/retouch/joint_20210926.pth` 即可；没有它只影响尚未实现的 `blemish_remove`，其它算子不受影响。
+### 手动下载的权重
+
+三个文件都超过 GitHub 单文件 100MB，仓库里不放。放到对应路径后（服务已起的话重启一次最稳妥），
+用 `sha256sum <文件>` 或 Windows 的 `certutil -hashfile <文件> SHA256` 核对：
+
+| 文件 | 大小 | SHA-256 |
+|---|---|---|
+| `models/gpen/pytorch_model.pt` | 271MB | `f1002c41add95b0decad69604d80455576f7187dd99ca16bd611bcfd44c10b51` |
+| `models/musiq/musiq_koniq_ckpt-e95806b9.pth` | 104MB | `e95806b9eae5f3814c410f574ba8e552362bd5bc63d758ed5b97860f5d6185aa` |
+| `models/retouch/joint_20210926.pth` | 218MB | `c9e1388b19d9334c90db08308c86de208f535920ee381ae8a9cb63484a78351a` |
+
+```bash
+# 1) GPEN（人脸修复，缺了 /restore 返回 503，其它功能不受影响）
+mkdir -p models/gpen
+curl -L --fail -o models/gpen/pytorch_model.pt \
+  "https://www.modelscope.cn/api/v1/models/iic/cv_gpen_image-portrait-enhancement/repo?Revision=master&FilePath=pytorch_model.pt"
+
+# 2) MUSIQ（质量分，缺了 /metrics 自动降级为手工分）
+mkdir -p models/musiq
+curl -L --fail -o models/musiq/musiq_koniq_ckpt-e95806b9.pth \
+  "https://huggingface.co/chaofengc/IQA-PyTorch-Weights/resolve/main/musiq_koniq_ckpt-e95806b9.pth"
+
+# 3) 去瑕疵（joint_20210926.pth，缺了只影响尚未实现的 blemish_remove）
+mkdir -p models/retouch
+curl -L --fail -o models/retouch/joint_20210926.pth \
+  "https://www.modelscope.cn/api/v1/models/iic/cv_unet_skin_retouching_torch/repo?Revision=master&FilePath=joint_20210926.pth"
+```
+
+Windows PowerShell 用 `Invoke-WebRequest -OutFile <路径> <URL>`，其余步骤一样。
 
 ## 平台
 
