@@ -277,3 +277,28 @@
 - 代价：多 600 多行第三方代码要跟上游对（版本钉在 pyiqa 0.1.17）；换来的是
   MUSIQ 真的可用（68.76 vs 模糊 18.57，1.4s/张），且环境不需要 torchvision /
   opencv-python。权重缺失时仍按 D-029 的规则降级为手工分。
+
+## D-032 身份一致性用 13MB 的 ArcFace mbf，硬阈值 0.72
+
+- 背景：PLAN 第 4 节点名 ArcFace `w600k_mbf.onnx`（13MB）+ onnxruntime。实测本仓库最难的
+  同人跨姿势样例（`retouch_example_1` vs `retouch_example_2`）只有 0.7248，而 167MB 的
+  `w600k_r50` 也只到 0.7670——低于 PLAN 验收写的 ">0.8"，但差距来自姿态，不是权重体积。
+- 决定：仍用 13MB 的 mbf（能入库、符合预算），`PASS_THRESHOLD=0.72`（与 PLAN 7.6 的
+  restore 回退阈值一致）；">0.8" 只作为"同人同机位"的验收目标，写在测试与 docs/14 里。
+  0.72 是唯一的业务阈值，阶段 16 回标时只改这一处。
+- 代价：跨 30° 以上姿态的同人对会贴着阈值（0.7248），余量很小；换来的是模型能随仓库走、
+  常驻只占 13MB。若以后商用，许可需要单独处理（InsightFace model zoo 仅限非商用研究）。
+- 另：`face_hash` = 512 维符号位打包成 128 hex，只返回不落盘；同人一致率 0.77–0.90，
+  不同人 0.52–0.54，等接记忆层时再标阈值。
+
+## D-033 身份比对里任何一侧不可对齐都返回 degraded，不退回粗估姿态
+
+- 背景：ArcFace 依赖 5 点对齐；侧脸、遮挡、太小的人脸都不可靠。FaceMesh 在极端侧脸上
+  会直接失败，而 YuNet 的 5 点粗估 yaw 会明显低估（实测横向压到 0.65 时 FaceMesh 失败、
+  YuNet 只报 14.7°）——退回粗估就会把侧脸判成"可对齐"，等于假通过。
+- 决定：`aligned:false` 有五种原因：`no_face` / `too_small` / `pose`（|yaw|>45°）/
+  `pose_unavailable`（FaceMesh 失败）/ `landmark_bad`。任一侧不可对齐时
+  `cosine:null`、`pass:false`、`verdict:"degraded"`，调用方必须当"没有结论"，
+  不能当通过也不能当 0 分。`/identity` 仍返回 HTTP 200，把判断留给调用方。
+- 代价：没有 FaceMesh 权重的环境里 identity 永远 degraded；换来的是侧脸/遮挡不会假通过
+  （PLAN 第 11 节风险表的要求）。

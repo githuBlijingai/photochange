@@ -44,6 +44,11 @@ fn prepare_root() -> Option<(tempfile::TempDir, PathBuf)> {
     let samples = dir.path().join("samples");
     std::fs::create_dir_all(&samples).unwrap();
     std::fs::copy(&sample, samples.join("face_test.jpg")).unwrap();
+    std::fs::copy(
+        root.join("samples").join("face_test_warm.jpg"),
+        samples.join("face_test_warm.jpg"),
+    )
+    .unwrap();
     // 没有人脸的图，用来测 gate reject 路径（YuNet 在它上面检测不到脸）。
     std::fs::copy(
         root.join("samples").join("sr_in_512.png"),
@@ -368,6 +373,72 @@ async fn analyze_wires_facelandmark_pose_into_the_gate() {
         .expect("应有眼开合检查");
     assert!(eye["value"].is_number(), "{eye}");
     assert_eq!(body["landmarks"]["points"], 478, "{body}");
+
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn identity_measures_same_person_and_degrades_without_face() {
+    let Some((dir, state)) = setup().await else {
+        return;
+    };
+    let samples = dir.path().join("samples");
+    let a = samples.join("face_test.jpg").display().to_string();
+    let b = samples.join("face_test_warm.jpg").display().to_string();
+
+    // 同一人、不同调色：高余弦、pass。
+    let (status, body) = call(&state, "POST", "/identity", json!({ "a": a, "b": b })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["verdict"], "pass", "{body}");
+    assert_eq!(body["aligned"], true, "{body}");
+    assert_eq!(body["threshold"], 0.72, "{body}");
+    assert!(
+        body["cosine"].as_f64().expect("应有 cosine") >= 0.8,
+        "{body}"
+    );
+
+    // 不同人：低余弦、fail。
+    let other = samples.join("smile.png").display().to_string();
+    let (status, body) = call(&state, "POST", "/identity", json!({ "a": a, "b": other })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["verdict"], "fail", "{body}");
+    assert!(
+        body["cosine"].as_f64().expect("应有 cosine") < 0.5,
+        "{body}"
+    );
+
+    // 检测不到脸：aligned:false、cosine:null，绝不能当通过。
+    let noface = samples.join("noface.png").display().to_string();
+    let (status, body) = call(&state, "POST", "/identity", json!({ "a": a, "b": noface })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["verdict"], "degraded", "{body}");
+    assert_eq!(body["aligned"], false, "{body}");
+    assert_eq!(body["pass"], false, "{body}");
+    assert!(body["cosine"].is_null(), "{body}");
+    assert_eq!(body["reason"], "no_face", "{body}");
+
+    // 路径白名单仍然生效。
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/identity",
+        json!({ "a": "/etc/passwd", "b": a }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // ArcFace 13MB、pinned：用过之后保持 hot，占的预算可见。
+    let (_, pool) = call(&state, "GET", "/pool", json!({})).await;
+    let arcface = pool["models"]
+        .as_array()
+        .expect("应有 models")
+        .iter()
+        .find(|m| m["name"] == "arcface")
+        .expect("池里应有 arcface");
+    assert_eq!(arcface["state"], "hot", "{pool}");
+    assert_eq!(arcface["pinned"], true, "{pool}");
+    assert_eq!(arcface["size_mb"], 13, "{pool}");
+    assert!(pool["hot"].as_array().unwrap().len() <= 6, "{pool}");
 
     shutdown_all(&state).await;
 }

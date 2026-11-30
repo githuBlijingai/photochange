@@ -19,13 +19,32 @@
 | 8 | 定位 + oneclick | ✅ | `/parse`：BiSeNet 19 类 ONNX 53MB、0.223s；`smile_cc0` skin 26.6% / face 21.0% / hair 15.4% / neck 7.3% / lips 0.94%，落点图见 docs/11；`/oneclick` 默认 512→2048 自动超分 + 磨皮 0.7 + 美白 0.35，整条 212.1s、3 步全 pass（seam 1.0、roi 0、plaster 1.559）、`pointer 3`、只扣 1 次变更；`smile_cc0` strength=1.0 停在 whiten（color_shift 9.878、plaster 7.432，给 suggest）且指针留在磨皮、失败产物已删；无人脸 422 且 0 产物/0 配额；Python 119 项、Rust 78 单测 + 14 集成（9 + 5 HTTP）全过、0 warning |
 | 9 | 常驻池 + 队列 | ✅ | 预热改按评分挑前 3（`WHITEN_WARMUP=auto`，实测 `sr_swin2sr/retouch/retinaface`）；TTL 巡检任务 60s 一轮、队列忙时跳过，实测 `ttl_unloads 3` 且计数保留（retinaface 9 / retouch 19 / sr 14）；同模型并发只加载一次（`pool_reentry` 闸门 + 测试）；`/pool` 增 `queue_depth`、`fast_worker`、`stale` 兜底；**QC 快通道**：第二个 worker 跑 `/qc`、`/diff`、指纹，模型 worker 被占住 3s 时 `/qc` <2s 返回、实测 0.04s；Python 123 项、Rust 78 单测 + 16 集成全过、0 warning；细节见 docs/12 |
 | 10 | 质量评估 + pose 进 gate | ✅ | **MUSIQ 可用**（vendor 的纯 PyTorch 实现，权重 104MB 不入库）：face_test **68.76** vs 高斯模糊 **18.57**、smile **74.32**，加载 1.6s、单张 1.4s；权重缺失时 `/metrics` 降级手工分（89.1 vs 54.7）并写原因、`score_source` 标明来源；`/analyze` 用 FaceMesh 算 yaw/roll/eye_open 交给 gate（face_test 33.9°→warn、smile 眯眼 0.238→warn、retouch_example_1 -0.6°→pass），`landmarks.points=478`；检查类端点只占 checks；Python 133 项、Rust 78 单测 + 18 集成全过、0 warning；细节见 docs/13 |
-| 11 | 身份一致性 | ⬜ | |
+| 11 | 身份一致性 | ✅ | ArcFace `w600k_mbf` 13MB ONNX（onnxruntime CPU，94–128ms/对）：同人同机位 **0.9672**、同人跨姿势 **0.7248**（167MB 的 r50 也只有 0.767），不同人 0.106/0.102/0.028 全部 <0.5；`POST /identity` 真服务通过；`aligned:false` 覆盖 `no_face`/`pose`/`pose_unavailable`（合成侧脸 yaw 45.5°→degraded、黑块遮脸→no_face、cosine 为 null），不假通过；`/pool` 实测 arcface `hot + pinned + 13MB`；Python 145 项（+12）、Rust 78 单测 + 19 集成（1 ignored）全过、0 warning；细节见 docs/14 |
 | 12 | 人脸修复（agent 决定） | ⬜ | |
 | 13 | HTTP API + rt CLI + undo | ⬜ | |
 | 14 | 终端向导 | ⬜ | |
 | 15 | Pi 接入 + 裁片自检闭环 | ⬜ | |
 | 16 | 端到端 + 阈值标定 | ⬜ | |
 | 17 | **记忆层** | ✅ | `cargo test` 63 单测 + 6 集成全过；Python 17 项全过；冒烟：冷启动 `available=false`、同标签记录 3 次后 `advisory_only=false`、同图二次进入命中指纹+经验、`/memory/stats` 与 `rollback` 正确、`memory/` 里 grep 不到 base64 与 sessions 路径；细节见 [docs/03-memory.md](docs/03-memory.md) |
+
+## 阶段 11 交付物（身份一致性）
+
+```
+worker/whiten_worker/identity.py    ArcFace ONNX + Umeyama 5 点对齐 + 侧脸闸门 + face_hash
+worker/whiten_worker/loaders.py     arcface 池加载器（onnxruntime，不依赖 torch）
+worker/whiten_worker/__main__.py    identity 方法（arcface + facemesh 都从常驻池取）
+worker/tests/test_identity.py       12 项（数学 4 + 真权重 8，含合成侧脸/遮挡）
+backend/src/api.rs                  POST /identity（检查类，不占变更配额）
+backend/tests/http_endpoints.rs     +identity_measures_same_person_and_degrades_without_face
+models/arcface/w600k_mbf.onnx       13MB（InsightFace buffalo_s，入库；仅限非商用研究）
+worker/requirements.txt             onnxruntime==1.32.0
+docs/14-identity.md
+```
+
+补丁（2026-11-29，阶段 11 冒烟发现）：**`WHITEN_WARMUP=off` 真的不预热了**。原来
+`init` 把空列表也当 auto，off 反而加载 480MB、ready 要 24s；现在只有显式 auto 才按评分挑，
+集成测试加断言 `status.warmup.is_empty()`。实测 ready 24s → **3s**，启动 `/pool` 0MB，
+跑一次 identity 后只加载 arcface+facemesh（23MB）。细节见 docs/12 末尾。
 
 ## 加固轮（阶段 5 之后）
 

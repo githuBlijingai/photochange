@@ -45,6 +45,14 @@ def build_loaders() -> dict[str, Loader]:
     except ImportError as exc:
         log(f"部件定位加载器不可用（{exc}），将使用桩")
 
+    # ArcFace 走 onnxruntime，不依赖 torch；阶段 11 的身份闸门需要它常驻。
+    try:
+        from . import identity
+
+        loaders["arcface"] = identity.load
+    except ImportError as exc:
+        log(f"身份一致性加载器不可用（{exc}），identity 将报模型不可用")
+
     if not registry.has_torch():
         return loaders
 

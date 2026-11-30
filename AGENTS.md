@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-031，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-033，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -33,7 +33,7 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r worker/requirements.txt
 
-# 3) 模型：仓库带 5 个权重（含 53MB 部件定位）。另外两个超 GitHub 单文件上限，按需自取：
+# 3) 模型：仓库带 6 个权重（含 53MB 部件定位、13MB ArcFace）。另外两个超 GitHub 单文件上限，按需自取：
 #    - models/musiq/musiq_koniq_ckpt-e95806b9.pth（104MB，MUSIQ 质量分）
 #      https://huggingface.co/chaofengc/IQA-PyTorch-Weights/resolve/main/musiq_koniq_ckpt-e95806b9.pth
 #    - models/retouch/joint_20210926.pth（218MB，去瑕疵，阶段未实现）
@@ -55,7 +55,7 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 78 单测 + 18 集成（1 ignored）、0 warning；Python 133 项（1 skipped）。
+当前基线：Rust 78 单测 + 19 集成（1 ignored）、0 warning；Python 145 项（1 skipped）。
 
 ## 千万不要提交
 
@@ -76,8 +76,8 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 
 ## 当前状态与下一步
 
-- 已完成 11 个编号阶段（PLAN 1–10、17 记忆层）+ 一轮加固轮；阶段 11–16 待做。
-- 下一步：**阶段 11 身份一致性**。之后 12 人脸修复、13 API 收口、14 向导、15 Pi 接入、
+- 已完成 12 个编号阶段（PLAN 1–11、17 记忆层）+ 一轮加固轮；阶段 12–16 待做。
+- 下一步：**阶段 12 人脸修复（GPEN，agent 决定）**。之后 13 API 收口、14 向导、15 Pi 接入、
   16 端到端标定。
-- 已知边角：`face_hash`、`attempts.jsonl` 未做；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
+- 已知边角：`face_hash` 已实现但未接进记忆层、`attempts.jsonl` 未做；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
   Windows 未实机验证。

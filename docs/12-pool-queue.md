@@ -113,3 +113,16 @@ whiten-server
 - PLAN 7.4 的任务队列细节（优先级带、去重键、`cancelled` 标记）没有实现：
   现在只有"发出去、排队、超时"三件事。去重与优先级等到阶段 13 收口 API 时一起做。
 - `git` 版本里的 `/pool` 一致性（多实例）不需要：服务只监听 127.0.0.1，单实例。
+
+## 补丁（阶段 11）：`WHITEN_WARMUP=off` 曾被当成 auto
+
+- 现象：阶段 11 冒烟时 `WHITEN_WARMUP=off` 的 worker 仍然预热了
+  `['sr_swin2sr','retouch','retinaface']`、占用 480MB，`/health` 从启动到 ready 要 24s。
+  QC 快通道本来靠 off 保持轻量，这个 bug 让它也背了 480MB。
+- 原因：`Runtime.init` 里 `if not planned or "auto" in planned` 把**空列表**（off 解析出来的
+  结果）也当成了 auto，于是回落到按评分挑前 3。
+- 修复：只有显式 `auto` 才调 `warmup_plan(3)`；空列表保持"一个都不预热"。
+  `backend/tests/worker_integration.rs` 的 `starts_and_reports_pool` 加断言
+  `status.warmup.is_empty()`（测试本来就传 off，之前只比对 hot == warmup，所以漏了）。
+- 结果：同一命令下 worker ready **3s**（24s → 3s）、`/pool` 启动时 `used_mb 0 / hot []`；
+  跑一次 `identity` 后只加载 `arcface + facemesh`，`used_mb 23`。

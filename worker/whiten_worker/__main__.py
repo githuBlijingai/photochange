@@ -29,7 +29,6 @@ PENDING_METHODS = {
     "ground",
     "oneclick",
     "preview",
-    "identity",
     "crop",
 }
 
@@ -83,8 +82,10 @@ class Runtime:
         warmup: list[str] = []
         errors: list[str] = []
         # "auto"：按评分挑前 3，而不是写死名单（PLAN 7.2）。用量记录会让选择随使用变化。
-        planned = self.config.warmup
-        if not planned or "auto" in [n.lower() for n in planned]:
+        # 空列表表示**明确不预热**（WHITEN_WARMUP=off），不能回落到 auto——QC 快通道
+        # 与测试都靠这个语义省掉几百 MB 与十几秒启动。
+        planned = list(self.config.warmup)
+        if any(name.lower() == "auto" for name in planned):
             planned = self.pool.warmup_plan(3)
             protocol.log(f"预热名单按评分选出：{planned}")
         for name in planned:
@@ -493,6 +494,34 @@ class Runtime:
         except Exception as exc:
             raise WorkerError("diff_failed", f"diff 执行失败：{exc}") from exc
 
+    def identity(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
+        """两图身份余弦。ArcFace + FaceMesh 都从常驻池取，失败不假报通过。"""
+        from . import identity as identity_impl
+
+        a = str(params.get("a") or "")
+        b = str(params.get("b") or "")
+        if not a or not b:
+            raise WorkerError("bad_request", "identity 需要 a 与 b 两个路径")
+
+        pool = self._require_pool()
+        try:
+            arcface = pool.ensure("arcface").handle
+        except WorkerError as exc:
+            raise WorkerError(
+                exc.code,
+                f"身份模型不可用：{exc.message}",
+                exc.hint,
+            ) from None
+        # FaceMesh 只用来判偏侧；它不可用时 identity 会返回 aligned:false，
+        # 而不是让整个请求失败——没有姿态就是没有结论。
+        try:
+            facemesh = pool.ensure("facemesh").handle
+        except WorkerError as exc:
+            protocol.log(f"identity：FaceMesh 不可用（{exc.message}），偏侧判定将降级")
+            facemesh = None
+
+        return identity_impl.compare(a, b, handle=arcface, facemesh_handle=facemesh)
+
     def _abs_path(self, params: dict[str, Any], method: str) -> str:
         raw = str(params.get("input") or "")
         if not raw:
@@ -541,6 +570,7 @@ HANDLERS: dict[str, Handler] = {
     "quality": Runtime.quality,
     "qc": Runtime.qc,
     "diff": Runtime.diff,
+    "identity": Runtime.identity,
     "fingerprint": Runtime.fingerprint,
     "_selftest_dirty": Runtime.selftest_dirty,
     "_selftest_sleep": Runtime.selftest_sleep,

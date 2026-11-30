@@ -21,6 +21,7 @@
 | [11-localize-oneclick.md](11-localize-oneclick.md) | 阶段 8：BiSeNet 部件定位、oneclick 每步 QC 提交 |
 | [12-pool-queue.md](12-pool-queue.md) | 阶段 9：按评分预热、TTL 巡检、QC 快通道 |
 | [13-quality-gate.md](13-quality-gate.md) | 阶段 10：MUSIQ 可选 + 手工质量分、姿态进 gate |
+| [14-identity.md](14-identity.md) | 阶段 11：ArcFace 身份一致性、5 点对齐、侧脸不假通过 |
 | [decisions.md](decisions.md) | 决策记录（ADR 风格），只追加不改写 |
 
 ## 环境（本机开发）
@@ -30,8 +31,8 @@
 | 开发机 | Linux x86_64，无 CUDA |
 | 目标机 | Windows i5-1135G7 / 16GB / Iris Xe（见 PLAN 顶部） |
 | Rust | 1.100，装在 `DS Bot/.rustup` 与 `.cargo`（未改系统 PATH） |
-| Python | 3.12.3，项目内 `.venv`，已装 numpy / opencv-python-headless / pillow / torch 2.15 CPU / transformers |
-| torch | 已装 CPU 版（阶段 4 起真跑）；Swin2SR、RetouchNet、YuNet、FaceMesh 权重在 `models/` |
+| Python | 3.12.3，项目内 `.venv`，已装 numpy / opencv-python-headless / pillow / torch 2.15 CPU / transformers / onnxruntime |
+| torch | 已装 CPU 版（阶段 4 起真跑）；Swin2SR、RetouchNet、YuNet、FaceMesh、BiSeNet、ArcFace 权重在 `models/` |
 
 ## 常用命令
 

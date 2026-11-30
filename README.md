@@ -12,8 +12,8 @@
 
 ## 当前进度（2026-11-29）
 
-按 PLAN 编号已完成 **11 个阶段**（1–10 + 17 记忆层），另做了一轮不在编号里的加固轮。
-下一个编号阶段是 **阶段 11（身份一致性）**。
+按 PLAN 编号已完成 **12 个阶段**（1–11 + 17 记忆层），另做了一轮不在编号里的加固轮。
+下一个编号阶段是 **阶段 12（人脸修复，agent 决定）**。
 
 | 已完成 | 内容 |
 |---|---|
@@ -27,19 +27,19 @@
 | 8 | 部件定位（BiSeNet 19 类）+ oneclick（每步 QC 通过才提交） |
 | 9 | 常驻池与队列：按评分预热、TTL 巡检、QC 独立快通道 |
 | 10 | 质量评估（MUSIQ + 手工分兜底）+ 姿态接进门禁 |
+| 11 | 身份一致性（ArcFace 13MB，侧脸/遮挡不假通过） |
 | 17 | 记忆层（三层记忆、pHash 指纹、n<3 只展示不推荐） |
 | 加固轮 | 修 6 个静默错误（多脸取错对象、断连产物悬空、并发交错等） |
 
-待做 **6 个**：11 身份一致性 →
-12 人脸修复 → 13 API 收口+rt CLI+undo → 14 终端向导 → 15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
+待做 **5 个**：12 人脸修复 → 13 API 收口+rt CLI+undo → 14 终端向导 → 15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `78` 单测 + `18` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `133` 项。
+测试基线：Rust `78` 单测 + `19` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `145` 项。
 
 ## 目录结构
 
 ```
 backend/                Rust：whiten-server / rt / whiten-setup 三个 bin
-  src/api.rs            HTTP 路由（session/analyze/retouch/upscale/whiten/op/qc/diff/pool/memory）
+  src/api.rs            HTTP 路由（session/analyze/retouch/upscale/whiten/op/qc/diff/identity/pool/memory）
   src/session.rs        会话、产物、指针、undo、meta 原子写
   src/guard.rs          21 个算子白名单、Region、强度钳制、五类配额
   src/error.rs          错误码 → HTTP 状态（422/403/501/503）
@@ -65,7 +65,7 @@ export RUSTUP_HOME="/home/lijinghai/DS Bot/.rustup"
 export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
-cargo test                                     # 78 单测 + 18 集成
+cargo test                                     # 78 单测 + 19 集成
 cd worker && ../.venv/bin/python -m unittest discover -s tests -t .
 
 # 起服务
@@ -85,6 +85,7 @@ Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-pyth
 | `models/face_detection/face_detection_yunet_2023mar.onnx` | 230KB | YuNet 人脸检测 | ✅ |
 | `models/hf/hub/**`（Swin2SR） | 93MB | 超分（HF 缓存目录结构，snapshots 是指向 blobs 的相对软链） | ✅ |
 | `models/face_parsing/face_parser_bisenet.onnx` | 53MB | 部件定位（BiSeNet 19 类） | ✅ |
+| `models/arcface/w600k_mbf.onnx` | 13MB | 身份一致性（ArcFace，仅限非商用研究） | ✅ |
 | `models/musiq/musiq_koniq_ckpt-e95806b9.pth` | 104MB | MUSIQ 质量分（vendor 的纯 torch 实现） | ❌ 超过 GitHub 单文件 100MB，`qa.load()` 里写了下载地址 |
 | `models/retouch/joint_20210926.pth` | 218MB | ModelScope 去瑕疵（`blemish_remove`，阶段未完成） | ❌ 超过 GitHub 单文件 100MB 限制，按下方方式自取 |
 | `models/retouch/vendor`、`ms_wrapper.py` | 小 | 磨皮/去瑕疵推理封装（Apache-2.0） | ✅ |
@@ -100,7 +101,7 @@ Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-pyth
 
 ## 协作
 
-- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-022，只追加不改写）。
+- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-033，只追加不改写）。
 - 每完成一个阶段：更新 `PROGRESS.md`（写具体命令与结果，不写"已验证"）、在对应 `docs/NN-*.md` 记决策与坑、
   有新拍板就追加 `decisions.md`。
 - 文档用中文，代码注释跟随现有风格。

@@ -111,7 +111,7 @@ pub fn router(state: AppState) -> Router {
         .route("/oneclick", post(oneclick))
         .route("/export", post(pending))
         .route("/diff", post(diff_two))
-        .route("/identity", post(pending))
+        .route("/identity", post(identity_pair))
         .route("/metrics/{id}", get(metrics))
         .route("/preview/{id}", get(pending))
         .route("/qc/{id}", get(session_qc))
@@ -1042,6 +1042,50 @@ async fn diff_two(
             }),
         )
         .await?;
+    Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+struct IdentityReq {
+    a: String,
+    b: String,
+}
+
+/// 两图身份相似度。检查类端点：不产生产物、不移动指针。
+///
+/// 结论（cosine / pass / aligned）原样返回；`aligned:false` 表示**没有结论**，
+/// 调用方不能当通过——这是 PLAN 第 11 节对侧脸/遮挡的要求。
+async fn identity_pair(
+    State(state): State<AppState>,
+    Json(req): Json<IdentityReq>,
+) -> AppResult<Json<Value>> {
+    let worker = state.worker.as_ref().ok_or_else(|| {
+        AppError::worker("worker_unavailable", "worker 未就绪，无法比对身份", None)
+    })?;
+    let a = state.guard.resolve_existing(&req.a)?;
+    let b = state.guard.resolve_existing(&req.b)?;
+
+    let result = worker
+        .request(
+            "identity",
+            json!({
+                "a": a.display().to_string(),
+                "b": b.display().to_string(),
+            }),
+        )
+        .await?;
+    let cosine = result.get("cosine").and_then(serde_json::Value::as_f64);
+    let verdict = result
+        .get("verdict")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("?");
+    tracing::info!(
+        a = %a.display(),
+        b = %b.display(),
+        cosine,
+        verdict,
+        "身份比对"
+    );
     Ok(Json(result))
 }
 

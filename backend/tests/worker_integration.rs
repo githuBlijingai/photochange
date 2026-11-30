@@ -77,6 +77,13 @@ async fn starts_and_reports_pool() {
     assert_eq!(pool["budget_mb"], 4096);
     assert_eq!(pool["max_resident"], 6);
     assert!(pool["models"].as_array().unwrap().len() >= 10);
+    // spawn_config 固定 WHITEN_WARMUP=off：必须真的一个都不预热（阶段 9 的回归点：
+    // 空列表曾被当成 auto，白白加载 480MB）。
+    assert!(
+        status.warmup.is_empty(),
+        "WHITEN_WARMUP=off 时不应预热：{:?}",
+        status.warmup
+    );
     // 预热数量由 WHITEN_WARMUP 决定；这里断言"池里的热模型 == init 报告的预热列表"
     let hot = pool["hot"].as_array().unwrap();
     assert_eq!(
