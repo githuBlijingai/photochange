@@ -122,6 +122,18 @@ fn project_root() -> PathBuf {
                 if parent.join("worker").is_dir() {
                     return parent.to_path_buf();
                 }
+                // 开始菜单副本旁边有一份 install.json，里面记着真实安装目录。
+                let meta = parent.join("install.json");
+                if let Ok(text) = fs::read_to_string(&meta) {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if let Some(install) = value.get("install_dir").and_then(|v| v.as_str()) {
+                            let candidate = PathBuf::from(install);
+                            if candidate.join("worker").is_dir() {
+                                return candidate;
+                            }
+                        }
+                    }
+                }
             }
         }
         // 开始菜单里是 whiten-setup.exe 的副本，靠安装目录找 worker。

@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-044，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-045，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -62,7 +62,7 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 99 单测（lib 91 + rt 2 + setup 6）+ 30 集成（1 ignored）、0 warning；Python 159 项（1 skipped）。
+当前基线：Rust 101 单测（lib 91 + rt 2 + setup 7 + installer 1）+ 30 集成（1 ignored）、0 warning；Python 159 项（1 skipped）。
 
 ## 千万不要提交
 
@@ -85,7 +85,7 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 
 - 已完成 15 个编号阶段（PLAN 1–14、17 记忆层）+ 一轮加固轮；阶段 15–16 待做。
 - 下一步：**阶段 15 Pi 接入 + 裁片自检闭环**。之后 16 端到端标定。
-- Windows exe 由 `.github/workflows/windows.yml` 构建（artifact `whiten-windows-x64`）；Windows 运行时尚未实机验证。
+- Windows 由 `.github/workflows/windows.yml` 构建：`whiten-installer.exe`（轻量安装器）+ `whiten-windows-x64.zip`（完整包）；tag `v*` 发 Release，push main 只出 artifact。Windows 运行时尚未实机验证。
 - 外部权重不再要求用户手动下：见 `docs/18-auto-weights.md`（launch 前台下、server 后台下，失败才给手动步骤）。
 - 已知边角：`face_hash` 已实现但未接进记忆层、`attempts.jsonl` 未做；GPEN 权重 271MB 不入库；`/ground` 仍 501（D-038）；队列优先级带去重未做；向导的 Windows 路径未实机（Pi 用 stub 验证过 launch）；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
   Windows 未实机验证。

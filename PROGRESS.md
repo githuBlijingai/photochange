@@ -137,6 +137,31 @@ Rust 99 单测（lib 91 + rt 2 + setup 6）+ 30 集成（1 ignored）。
 一直没暴露。改成 `/memory/` 并补提交 `backend/src/memory/{mod,hints,store}.rs`（5392749），
 第二次构建通过。
 
+## 增量：Windows 轻量安装器
+
+新增 `whiten-installer`（Rust，约 2.8MB）：从 GitHub Release 下载完整包 →
+装到 `%LOCALAPPDATA%\whiten`（可 `--dir`）→ 开始菜单入口 → 注册 HKCU 卸载项 →
+自动进 `whiten-setup launch`。开始菜单入口是 `whiten-setup.exe` 的无参副本（无参默认
+`launch`），靠同目录 `install.json` 的 `install_dir` 找到真实安装目录，不依赖 .lnk/COM。
+
+首次启动如果没有系统 Python 3.12，`deps` 会下载 Windows embeddable Python 3.12.10 到
+项目内 `.python/`，补 `_pth`、装 pip，再装 `worker/requirements.txt`；只写项目目录，
+不装系统运行时、不改 PATH。
+
+实测（本机只做轻量验证，不下载 Windows 包）：
+
+- 本地假包 `--bundle X.zip --dir ... --no-launch`：安装、`install.json`、`uninstall.exe` 正确；
+- `--uninstall` 删目录成功；zip slip 单测通过；
+- Windows 编译在 Actions 通过（run 46378814539），Release `v0.1.0` 资产：
+  `whiten-installer.exe` 2.8MB、`whiten-windows-x64.zip` 329.4MB。
+
+```
+backend/src/bin/installer.rs       安装/卸载、下载、解压、开始菜单、注册表
+backend/src/download.rs            ureq + curl 回退的下载（Node/Python/安装包共用）
+backend/src/bin/setup.rs           无参默认 launch；.python 运行时；嵌入 Python 引导
+.github/workflows/windows.yml      tag v* 发布 Release（安装器 + 完整包）
+```
+
 ## 阶段 13 交付物（API 收口 + CLI + undo）
 
 ```

@@ -439,3 +439,15 @@
   Key 依然只进 `.env`（0600），不进命令行、日志和 `.pi/`。
 - 代价：首次启动会停在交互输入上，不能全自动无人值守；换来的是符合"启动时自己填"的
   使用流程，且校验不通过不会落盘。
+
+## D-045 Windows 用轻量安装器，不把安装包塞进 setup.exe
+
+- 背景：便携 zip 让用户手动解压、自己找 `whiten-setup.exe`，还被误当成"三个 exe 就能跑"；
+  用户要求做成 setup.exe 安装后才有 whiten-server 的形态。
+- 决定：`whiten-installer.exe` 只负责安装（约 2.8MB），完整包从 GitHub Release 下载；
+  装到 `%LOCALAPPDATA%\whiten`（免管理员，可 `--dir`），开始菜单入口是
+  `whiten-setup.exe` 的副本（无参默认 `launch`），靠 `install.json` 定位安装目录；
+  HKCU 注册卸载项，`uninstall.exe --uninstall` 删除文件并登记自删。
+  首次启动缺 Python 3.12 时下载项目内 embeddable Python，不碰系统运行时。
+- 代价：安装时需要约 330MB 下载；换来的是标准 Windows 安装体验，安装器本身很小，
+  Python/Pi/大权重仍按需下载。

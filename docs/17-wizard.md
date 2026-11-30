@@ -231,3 +231,18 @@ PATH="$PWD/.pi-runtime/node/bin:$PATH" .pi-runtime/pi/bin/pi
 ```
 
 `whiten-setup launch` 会自动做这一步，所以正常入口不用管 PATH。
+
+## 10. Windows 轻量安装器
+
+Release 里的 `whiten-installer.exe`（约 2.8MB）负责安装：
+
+- 下载 `whiten-windows-x64.zip`（完整包，约 330MB）；
+- 装到 `%LOCALAPPDATA%\whiten`，`--dir` 可改；不申请管理员；
+- 开始菜单 `人像精修.exe` 是 `whiten-setup.exe` 的无参副本，同目录 `install.json` 记录
+  `install_dir`；无参启动默认 `launch`；
+- HKCU 写卸载项，`uninstall.exe --uninstall` 清目录/入口并登记自身重启后删除。
+
+首次启动没有系统 Python 3.12 时，`deps` 下载 embeddable Python 3.12.10 到 `.python/`，
+改 `python312._pth` 打开 site-packages，装 get-pip 后再装 `worker/requirements.txt`。
+
+本地只验证了安装/卸载与假包流程；Windows 真机安装仍需实跑（本机按要求不下载大包）。

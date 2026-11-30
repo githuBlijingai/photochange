@@ -142,6 +142,7 @@ fn write_install_json(dir: &Path, source: &str) -> Result<(), String> {
         "app": APP_NAME,
         "version": env!("CARGO_PKG_VERSION"),
         "bundle": source,
+        "install_dir": dir.display().to_string(),
         "installed_at": chrono::Local::now().to_rfc3339(),
     });
     let text = serde_json::to_string_pretty(&body).map_err(|e| format!("写 install.json 失败：{e}"))?;
@@ -161,6 +162,9 @@ fn install_menu_launcher(dir: &Path) -> Result<(), String> {
     }
     let target = menu.join(format!("{APP_NAME}.exe"));
     fs::copy(&source, &target).map_err(|e| format!("写开始菜单入口失败：{e}"))?;
+    // 入口是 whiten-setup 的副本，靠同目录的 install.json 找到真实安装目录。
+    fs::copy(dir.join("install.json"), menu.join("install.json"))
+        .map_err(|e| format!("写入口 install.json 失败：{e}"))?;
     println!("开始菜单入口：{}", target.display());
     Ok(())
 }
