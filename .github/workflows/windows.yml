@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "backend/**"
+      - "worker/**"
+      - "models/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/windows.yml"
@@ -28,16 +30,54 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --locked --bins
 
-      - name: Package exe
+      - name: Materialize HF cache symlinks
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/whiten-server.exe dist/
-          Copy-Item target/release/rt.exe dist/
-          Copy-Item target/release/whiten-setup.exe dist/
-          Copy-Item README.md dist/
-          Copy-Item AGENTS.md dist/
-          Compress-Archive -Path dist/* -DestinationPath whiten-windows-x64.zip
+          # Windows checkout 默认不建软链，HF 快照里是“内容为相对路径的普通文件”。
+          # 打包前把它们换成真实文件，否则解压后 Swin2SR 加载失败。
+          $links = git ls-files -s models/hf | Where-Object { $_ -match '^120000 ' }
+          foreach ($line in $links) {
+            $path = ($line -split "`t")[1]
+            $target = (Get-Content -LiteralPath $path -Raw).Trim()
+            $resolved = Join-Path (Split-Path -Parent $path) $target
+            if (!(Test-Path -LiteralPath $resolved)) {
+              throw "symlink target missing: $path -> $target"
+            }
+            Remove-Item -LiteralPath $path -Force
+            Copy-Item -LiteralPath $resolved -Destination $path
+          }
+          Write-Host "materialized $($links.Count) HF files"
+
+      - name: Package bundle
+        shell: pwsh
+        run: |
+          $dist = "dist"
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          Copy-Item target/release/whiten-server.exe $dist/
+          Copy-Item target/release/rt.exe $dist/
+          Copy-Item target/release/whiten-setup.exe $dist/
+          Copy-Item worker $dist/worker -Recurse
+          Copy-Item models $dist/models -Recurse
+          Copy-Item samples $dist/samples -Recurse
+          Copy-Item docs $dist/docs -Recurse
+          Copy-Item PLAN.md, PROGRESS.md, README.md, AGENTS.md, .env.example $dist/
+
+          # 完整包自检：worker 与关键权重必须在，否则运行时会像空 exe 包一样退出。
+          $required = @(
+            "worker/whiten_worker/__main__.py",
+            "worker/requirements.txt",
+            "models/facemesh/face_landmarker_478.onnx",
+            "models/face_detection/face_detection_yunet_2023mar.onnx",
+            "models/face_parsing/face_parser_bisenet.onnx",
+            "models/arcface/w600k_mbf.onnx",
+            "models/retouch/pytorch_model.pt",
+            "models/hf/hub/models--caidas--swin2SR-realworld-sr-x4-64-bsrgan-psnr/snapshots/bb13f02e45e88d00b6c202b3fbe6a181af144606/pytorch_model.bin"
+          )
+          foreach ($item in $required) {
+            if (!(Test-Path (Join-Path $dist $item))) { throw "bundle missing: $item" }
+          }
+
+          Compress-Archive -Path "$dist/*" -DestinationPath whiten-windows-x64.zip -CompressionLevel Fastest
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

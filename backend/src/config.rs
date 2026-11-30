@@ -64,11 +64,26 @@ pub struct Config {
 impl Config {
     /// 从环境变量与 `.env` 装配配置；项目根目录由 `WHITEN_ROOT` 或当前目录决定。
     pub fn load() -> AppResult<Self> {
-        let raw_root = match std::env::var("WHITEN_ROOT") {
-            Ok(v) if !v.trim().is_empty() => PathBuf::from(v),
-            _ => std::env::current_dir()?,
+        let cwd = std::env::current_dir()?;
+        let explicit = std::env::var("WHITEN_ROOT")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let raw_root = match &explicit {
+            Some(v) => PathBuf::from(v),
+            None => cwd.clone(),
         };
-        let root = raw_root.canonicalize().unwrap_or(raw_root);
+        let mut root = raw_root.canonicalize().unwrap_or(raw_root);
+        // Windows 上可能从别的目录启动 exe（快捷方式/双击）；如果当前目录不像项目根，
+        // 就退到 exe 同级目录找 worker/。显式 WHITEN_ROOT 永远优先。
+        if explicit.is_none() && !root.join("worker").is_dir() {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    if parent.join("worker").is_dir() {
+                        root = parent.to_path_buf();
+                    }
+                }
+            }
+        }
         // .env 只补缺，不覆盖已有环境变量。
         let _ = dotenvy::from_path(root.join(".env"));
         Self::from_root(root)

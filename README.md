@@ -68,8 +68,14 @@ sessions/ renders/ memory/   运行时产物（不入库）
 whiten-setup launch
 ```
 
-Windows 预编译 exe 在 GitHub Actions 的 `whiten-windows-x64` artifact（push `main` 自动构建，
-也可在 Actions 页手动 `Run workflow`）。
+Windows 完整包在 GitHub Actions 的 `whiten-windows-x64` artifact（push `main` 自动构建，
+也可在 Actions 页手动 `Run workflow`）。解压后包含三个 exe + `worker/` + `models/` + `samples/` + `docs/`：
+
+1. 先装 Python 3.12（安装时勾选 Add to PATH）；
+2. 在解压目录运行 `whiten-setup.exe launch`（**不要先双击 `whiten-server.exe`**，worker 与 `.venv` 还没准备）；
+3. 首次启动会在终端里建 `.venv`、问模型 Key、下载 GPEN/MUSIQ/joint，然后进入服务与 Pi。
+
+包里已带仓库内的 6 个权重；三个大权重仍按首次启动自动下载。
 
 第一次启动会在**当前交互终端**里把缺的东西补齐，然后进入服务与 Pi：
 

@@ -104,13 +104,25 @@ const PROVIDERS: [Provider; 6] = [
 ];
 
 fn project_root() -> PathBuf {
-    std::env::var("WHITEN_ROOT")
+    let explicit = std::env::var("WHITEN_ROOT")
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.trim().is_empty());
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let chosen = explicit
+        .as_ref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .unwrap_or_else(|| cwd.clone());
+    let root = chosen.canonicalize().unwrap_or(chosen);
+    if explicit.is_none() && !root.join("worker").is_dir() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                if parent.join("worker").is_dir() {
+                    return parent.to_path_buf();
+                }
+            }
+        }
+    }
+    root
 }
 
 fn write_prompt(text: &str) {

@@ -39,6 +39,13 @@ async fn main() -> anyhow::Result<()> {
     state = state.attach_weights(weights.clone());
     whiten_backend::weights::autostart(config.clone(), weights);
 
+    if !config.worker_dir.is_dir() {
+        tracing::error!(
+            path = %config.worker_dir.display(),
+            "worker 目录不存在：当前目录不像完整包。请用 whiten-setup launch，或把解压包里的 worker/ 放在 exe 同级"
+        );
+    }
+
     // worker 起不来不影响服务本身：/health 会如实报 degraded，模型能力缺席。
     let mut shutdown_workers: Vec<Worker> = Vec::new();
     if let Some(spawn) = SpawnConfig::from_config(&config) {
