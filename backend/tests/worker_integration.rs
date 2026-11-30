@@ -116,6 +116,12 @@ async fn unknown_method_returns_error_not_panic() {
     let err = worker
         .request("restore", json!({}))
         .await
+        .expect_err("缺少 input 必须报错");
+    assert_eq!(err.code(), "bad_request");
+
+    let err = worker
+        .request("ground", json!({}))
+        .await
         .expect_err("未实现方法必须报错");
     assert_eq!(err.code(), "not_implemented");
 

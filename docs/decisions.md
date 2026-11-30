@@ -302,3 +302,34 @@
   不能当通过也不能当 0 分。`/identity` 仍返回 HTTP 200，把判断留给调用方。
 - 代价：没有 FaceMesh 权重的环境里 identity 永远 degraded；换来的是侧脸/遮挡不会假通过
   （PLAN 第 11 节风险表的要求）。
+
+## D-034 GPEN 只取 271MB 生成器，vendor 纯 PyTorch，用完即释放
+
+- 背景：PLAN 第 4 节把 GPEN 记为 ~1.07GB（ModelScope 整个仓库）。实际仓库里
+  `pytorch_model.pt`（512 生成器）271MB，其余是判别器、RetinaFace、ArcFace、
+  face_quality、2x RealESRNet——这几项本项目都已有替代（YuNet / ArcFace /
+  MUSIQ+手工分 / Swin2SR）。
+- 决定：只下 `models/gpen/pytorch_model.pt`（271MB，不入库），网络结构 vendor
+  到 `models/vendor/gpen/`，只保留纯 PyTorch 分支（不编译 CUDA 扩展、不引
+  basicsr/facexlib）。worker 每次 `ensure("gpen")` 后跑完立刻 `release`，不进常驻池。
+- 代价：少了原 pipeline 的 2x SR 与 eqface 质量/身份过滤；这两件事分别由显式
+  `/upscale` 和 Rust 的 ArcFace 复检承担。换来的是模型体积从 1.07GB 降到 271MB、
+  跑完内存不留在池里。CPU 实测单张 6–12s、峰值 RSS 1496MB。
+
+## D-035 restore 的闸门顺序、复检与"回退不退配额"
+
+- 背景：restore 是唯一生成式算子。PLAN 8.4 要求 agent 有决策权、Rust 只保留
+  不可越过的硬约束；7.6 要求 identity 不过自动回退指针、1 次/会话、必须带 reason。
+- 决定：Rust 按固定顺序拦：`RESTORE_POLICY=off`（403）→ reason 非空（400）→
+  faces/gate 非 reject（422）→ 前置 `identity(original, current)` 可对齐且 pass
+  （422 `identity_unavailable` / `identity_drift`）→ 扣配额 → 生成 → 复检
+  `identity(original, restored)` + 自动 QC。identity 不过或 QC 的
+  `roi_outside_identical`/`size_match` fail，就丢暂存产物、指针不动，HTTP 200 返回
+  `applied:false` 与全部数字。
+- 回退**不退配额**：生成已经花掉，且 1 次/会话是硬约束；只有 worker 报错（没生成
+  出图）才 `refund_restore`。identity 阈值不写死在 Rust，直接用 worker 返回的
+  `pass`/`threshold`（`WHITEN_IDENTITY_THRESHOLD`，默认 0.72），阶段 16 只改一处。
+- 代价：跨 0.72 的生成结果会被直接回退，agent 没法"再试一次"；换来的是"改脸"这件事
+  有不可绕过的上限，且失败时状态干净（指针、产物、mask 都回到上一张合格图）。
+- 默认 `strength=0.8`：实测 face_test identity 0.9619；1.0 时 0.9494，都过闸门，
+  但 0.8 保留更多原肤质。

@@ -162,7 +162,8 @@ fn worker_status(code: &str) -> StatusCode {
     match code {
         "bad_request" | "unknown_model" | "invalid_params" => StatusCode::BAD_REQUEST,
         "no_face" | "no_skin" | "no_teeth" | "no_sclera" | "no_lips" | "empty_region"
-        | "landmark_failed" | "gate_failed" | "gate_rejected" => StatusCode::UNPROCESSABLE_ENTITY,
+        | "landmark_failed" | "gate_failed" | "gate_rejected" | "identity_unavailable"
+        | "identity_drift" => StatusCode::UNPROCESSABLE_ENTITY,
         "not_implemented" => StatusCode::NOT_IMPLEMENTED,
         "not_initialized" | "worker_closed" | "worker_timeout" | "budget_exhausted"
         | "resident_limit" | "load_failed" | "pool_reentry" | "model_unavailable" => {

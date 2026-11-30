@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::config::Config;
+use crate::config::{Config, RestorePolicy};
 use crate::error::{AppError, AppResult};
 use crate::guard::{
     clamp_for_op, clamp_strength, validate_curve, FaceSelector, Op, PathGuard, Region,
@@ -107,7 +107,7 @@ pub fn router(state: AppState) -> Router {
         .route("/parse", post(parse_parts))
         .route("/ground", post(pending))
         .route("/op", post(apply_op))
-        .route("/restore", post(pending))
+        .route("/restore", post(restore_face))
         .route("/oneclick", post(oneclick))
         .route("/export", post(pending))
         .route("/diff", post(diff_two))
@@ -952,6 +952,243 @@ async fn apply_op(
             Err(err)
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct RestoreReq {
+    image_id: String,
+    /// 必填：agent 当时凭什么决定要修（写进 meta.json 的产物 reason）。
+    reason: String,
+    /// 0~1，默认 0.8；服务端钳制。
+    #[serde(default)]
+    strength: Option<f64>,
+    /// 不给就让 worker 自己检测（YuNet）
+    #[serde(default)]
+    faces: Option<Value>,
+}
+
+/// 人脸修复（GPEN）。唯一有预置条件的变更类端点：
+///
+/// 1. `RESTORE_POLICY=off` 直接 403 `restore_disabled`；
+/// 2. 必须先有可用的身份参照（原图 vs 当前链头），否则 422；
+/// 3. gate 为 reject 或没有人脸时拒绝；
+/// 4. 每会话 1 次，且必须带 reason；
+/// 5. 修复后强制跑 identity，**不过就丢暂存产物、指针原地不动**。
+async fn restore_face(
+    State(state): State<AppState>,
+    Json(req): Json<RestoreReq>,
+) -> AppResult<Json<Value>> {
+    if state.config.restore_policy == RestorePolicy::Off {
+        return Err(AppError::RestoreDisabled {
+            message: "人脸修复已被 RESTORE_POLICY=off 禁用".into(),
+        });
+    }
+    let reason = req.reason.trim().to_string();
+    if reason.is_empty() {
+        return Err(AppError::bad_request_hint(
+            "restore 必须带一句 reason",
+            "例如 \"用户说人脸糊，想修复\"；reason 会写进 meta.json",
+        ));
+    }
+
+    let worker = state.worker.as_ref().ok_or_else(|| {
+        AppError::worker("worker_unavailable", "worker 未就绪，无法做修复", None)
+    })?.clone();
+    let session = state.sessions.get(&req.image_id)?;
+
+    // 同一会话的变更必须串行，且串行范围覆盖身份预检、修复、复检与提交。
+    let op_lock = {
+        let guard = session.lock().expect("session mutex poisoned");
+        guard.op_lock()
+    };
+    let _permit = op_lock.lock().await;
+
+    let (input, original, faces_data) = {
+        let guard = session.lock().expect("session mutex poisoned");
+        if guard.faces == 0 {
+            return Err(AppError::GateRejected {
+                message: "当前会话没有检测到人脸，不能做修复".into(),
+                hint: Some("先 POST /analyze 确认人脸，再决定要不要修".into()),
+            });
+        }
+        if guard.gate_view().verdict == crate::session::GateVerdict::Reject {
+            return Err(AppError::GateRejected {
+                message: "人脸门禁未通过（reject），拒绝做生成式修复".into(),
+                hint: Some(guard.gate_view().warnings.join("；")),
+            });
+        }
+        (
+            guard.current_path(),
+            guard.original.clone(),
+            guard.faces_data.clone(),
+        )
+    };
+
+    // 前置身份参照：原图 vs 当前链头。不可对齐 = 没有结论，不能开修。
+    let pre = worker
+        .request(
+            "identity",
+            json!({
+                "a": original.display().to_string(),
+                "b": input.display().to_string(),
+            }),
+        )
+        .await?;
+    if pre.get("aligned").and_then(Value::as_bool) != Some(true) {
+        let why = pre
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        return Err(AppError::worker(
+            "identity_unavailable",
+            format!("身份参照不可用（{why}），修了也无法核对是不是同一个人"),
+            Some("换一张正脸、清晰的照片；侧脸/遮挡不做生成式修复".into()),
+        ));
+    }
+    if pre.get("pass").and_then(Value::as_bool) != Some(true) {
+        return Err(AppError::worker(
+            "identity_drift",
+            format!(
+                "当前产物与原图的身份余弦只有 {}，先回退到身份一致的版本",
+                pre.get("cosine").map(|v| v.to_string()).unwrap_or_else(|| "?".into())
+            ),
+            Some("undo 回到上一个产物后再试".into()),
+        ));
+    }
+
+    let strength = crate::guard::clamp_strength(req.strength.unwrap_or(0.8));
+    let pending = crate::session::PendingArtifact::new(session.clone());
+    let (input, output, mask_path) = {
+        let mut guard = session.lock().expect("session mutex poisoned");
+        guard.quota.spend_restore()?;
+        let input = guard.current_path();
+        let artifact = guard.begin_artifact(
+            "restore",
+            0,
+            0,
+            Some(format!("GPEN strength={strength:.2} reason={reason}")),
+        )?;
+        let mask = guard
+            .masks_dir()
+            .join(format!("{:02}_restore.png", artifact.seq));
+        (input, artifact.path, mask)
+    };
+
+    let mut params = json!({
+        "input": input.display().to_string(),
+        "output": output.display().to_string(),
+        "mask": mask_path.display().to_string(),
+        "strength": strength,
+    });
+    if let Some(faces) = &req.faces {
+        params["faces"] = faces.clone();
+    }
+
+    match worker.request("restore", params).await {
+        Ok(result) => {
+            // 强制复检：拿**原图**当身份参照，比"相对上一版"更严。
+            let post = worker
+                .request(
+                    "identity",
+                    json!({
+                        "a": original.display().to_string(),
+                        "b": output.display().to_string(),
+                    }),
+                )
+                .await?;
+            let qc_worker = state.qc_worker().cloned().unwrap_or_else(|| worker.clone());
+            let qc = auto_qc(&qc_worker, &output, &input, &mask_path, faces_data).await;
+
+            let identity_ok = post.get("aligned").and_then(Value::as_bool) == Some(true)
+                && post.get("pass").and_then(Value::as_bool) == Some(true);
+            let qc_ok = qc.as_ref().map(|q| !qc_blocks_restore(q)).unwrap_or(true);
+            let applied = identity_ok && qc_ok;
+            let rollback_reason = if applied {
+                Value::Null
+            } else if !identity_ok {
+                json!("identity")
+            } else {
+                json!("qc")
+            };
+
+            let restore_meta = json!({
+                "policy": state.config.restore_policy.as_str(),
+                "reason": reason,
+                "strength": strength,
+                "applied": applied,
+                "rolled_back": !applied,
+                "rolled_back_reason": rollback_reason,
+            });
+
+            if !applied {
+                // 失败不提交：暂存产物与 mask 一起删，指针留在上一张合格图。
+                let session_view = {
+                    let mut guard = session.lock().expect("session mutex poisoned");
+                    guard.discard_staging();
+                    guard.save_meta()?;
+                    guard.to_json()
+                };
+                pending.commit();
+                tracing::warn!(
+                    reason = %reason,
+                    "restore 复检未通过，已回退，指针未动"
+                );
+                return Ok(Json(json!({
+                    "applied": false,
+                    "rolled_back": true,
+                    "session": session_view,
+                    "result": result,
+                    "identity": post,
+                    "qc": qc,
+                    "restore": restore_meta,
+                })));
+            }
+
+            let width = result.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let height = result.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let session_view = {
+                let mut guard = session.lock().expect("session mutex poisoned");
+                guard.finish_artifact(width, height);
+                guard.set_mask(mask_path);
+                guard.commit_artifact();
+                guard.save_meta()?;
+                guard.to_json()
+            };
+            pending.commit();
+            tracing::info!(%width, %height, strength, reason = %reason, "人脸修复完成");
+            Ok(Json(json!({
+                "applied": true,
+                "rolled_back": false,
+                "session": session_view,
+                "result": result,
+                "identity": post,
+                "qc": qc,
+                "restore": restore_meta,
+            })))
+        }
+        Err(err) => {
+            let mut guard = session.lock().expect("session mutex poisoned");
+            guard.quota.refund_restore();
+            guard.discard_staging();
+            let _ = guard.save_meta();
+            drop(guard);
+            Err(err)
+        }
+    }
+}
+
+/// restore 的 QC 硬失败：ROI 外被改、或尺寸变了，都说明"只改人脸"没做到。
+fn qc_blocks_restore(qc: &Value) -> bool {
+    qc.get("checks")
+        .and_then(Value::as_array)
+        .map(|checks| {
+            checks.iter().any(|check| {
+                let name = check.get("name").and_then(Value::as_str).unwrap_or("");
+                let status = check.get("status").and_then(Value::as_str).unwrap_or("");
+                matches!(name, "roi_outside_identical" | "size_match") && status == "fail"
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// 对会话当前产物跑确定性 QC：参照上一版（或原图），肤色 mask 有就用。

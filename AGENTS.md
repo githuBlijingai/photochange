@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-033，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-035，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -18,7 +18,7 @@
 - 图片读写一律走 `np.fromfile` + `cv2.imdecode`（中文路径安全），不要用 `cv2.imread`。
 - Python 侧启动即劫持 stdout（`protocol.py`），模型里随手 `print` 不会污染 JSONL 协议——这是故意的，别改。
 - Rust 侧 `std::sync::Mutex` 守卫绝不跨 `await`；会话级串行化用 `tokio::sync::Mutex`。
-- 产物回滚用 `PendingArtifact` Drop 守卫；算子失败必须退还配额（`refund_change` / `refund_upscale`）。
+- 产物回滚用 `PendingArtifact` Drop 守卫；算子失败必须退还配额（`refund_change` / `refund_upscale` / `refund_restore`）。
 - 未实现的端点返回 **501**（不是 404）；路径含 `..` 一律 **403**。
 
 ## 环境搭建（新机器）
@@ -33,11 +33,14 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r worker/requirements.txt
 
-# 3) 模型：仓库带 6 个权重（含 53MB 部件定位、13MB ArcFace）。另外两个超 GitHub 单文件上限，按需自取：
+# 3) 模型：仓库带 6 个权重（含 53MB 部件定位、13MB ArcFace）。另外三个超 GitHub 单文件上限，按需自取：
 #    - models/musiq/musiq_koniq_ckpt-e95806b9.pth（104MB，MUSIQ 质量分）
 #      https://huggingface.co/chaofengc/IQA-PyTorch-Weights/resolve/main/musiq_koniq_ckpt-e95806b9.pth
 #    - models/retouch/joint_20210926.pth（218MB，去瑕疵，阶段未实现）
 #    ModelScope iic/cv_unet_skin_retouching_torch
+#    - models/gpen/pytorch_model.pt（271MB，人脸修复）
+#      https://www.modelscope.cn/api/v1/models/iic/cv_gpen_image-portrait-enhancement/repo?Revision=master&FilePath=pytorch_model.pt
+#    缺 GPEN 时 /restore 返回 503，其它功能不受影响。
 #    缺 MUSIQ 时 /metrics 自动降级为手工分，不阻断。
 ```
 
@@ -55,13 +58,13 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 78 单测 + 19 集成（1 ignored）、0 warning；Python 145 项（1 skipped）。
+当前基线：Rust 78 单测 + 24 集成（1 ignored）、0 warning；Python 150 项（1 skipped）。
 
 ## 千万不要提交
 
 `.venv/`、`target/`、`sessions/`、`renders/`、`memory/`（运行时经验库）、`.smoke/`、`__pycache__/`、
 `models/_*.png`（调试输出）、`models/usage.json`、`models/retouch/joint_20210926.pth`（218MB）、
-`models/musiq/*.pth`（104MB）——后两个超 GitHub 单文件上限，`.gitignore` 已排除。
+`models/musiq/*.pth`（104MB）、`models/gpen/*.pt`（271MB）——后三个超 GitHub 单文件上限，`.gitignore` 已排除。
 这些都在 `.gitignore` 里，别用 `git add -f` 加上去。
 
 ## 开发约定
@@ -76,8 +79,8 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 
 ## 当前状态与下一步
 
-- 已完成 12 个编号阶段（PLAN 1–11、17 记忆层）+ 一轮加固轮；阶段 12–16 待做。
-- 下一步：**阶段 12 人脸修复（GPEN，agent 决定）**。之后 13 API 收口、14 向导、15 Pi 接入、
+- 已完成 13 个编号阶段（PLAN 1–12、17 记忆层）+ 一轮加固轮；阶段 13–16 待做。
+- 下一步：**阶段 13 HTTP API 收口 + rt CLI + undo**。之后 14 向导、15 Pi 接入、
   16 端到端标定。
-- 已知边角：`face_hash` 已实现但未接进记忆层、`attempts.jsonl` 未做；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
+- 已知边角：`face_hash` 已实现但未接进记忆层、`attempts.jsonl` 未做；GPEN 权重 271MB 不入库；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
   Windows 未实机验证。

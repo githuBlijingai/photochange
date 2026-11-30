@@ -81,7 +81,8 @@ YuNet 的粗估（`faces.pose_from_landmarks`，对侧脸明显低估）反而�
 ## 4. 阈值：0.72 是闸门，0.8 是同机位目标
 
 `identity.PASS_THRESHOLD = 0.72`，与 PLAN 7.6 的 restore 硬闸门一致
-（cosine < 0.72 自动回退指针）。实测分布：
+（cosine < 0.72 自动回退指针）。可用 `WHITEN_IDENTITY_THRESHOLD` 覆盖（阶段 16 回标用），
+Rust 不重复写死，直接用 identity 返回的 `pass` / `threshold`。实测分布：
 
 | 图 A | 图 B | cosine | 结论 |
 |---|---|---|---|

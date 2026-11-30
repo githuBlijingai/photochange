@@ -25,7 +25,6 @@ from .protocol import WorkerError
 
 # 计划里已定义、但本阶段还没实现的方法：明确报 not_implemented，而不是 unknown_method。
 PENDING_METHODS = {
-    "restore",
     "ground",
     "oneclick",
     "preview",
@@ -522,6 +521,38 @@ class Runtime:
 
         return identity_impl.compare(a, b, handle=arcface, facemesh_handle=facemesh)
 
+    def restore(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
+        """GPEN 人脸修复。用完立刻释放权重：它是 271MB 的生成式模型，不进常驻池。"""
+        from . import restore as restore_impl
+
+        input_path = self._abs_path(params, "restore")
+        output = str(params.get("output") or "")
+        if not output:
+            raise WorkerError("bad_request", "restore 缺少 output 参数")
+        mask = params.get("mask")
+        strength = float(params.get("strength", 1.0))
+        faces_given = params.get("faces")
+        faces_given = faces_given if isinstance(faces_given, list) else None
+
+        pool = self._require_pool()
+        handle = None
+        try:
+            handle = pool.ensure("gpen").handle
+            return restore_impl.restore(
+                input_path,
+                output,
+                mask_path=str(mask) if mask else None,
+                strength=strength,
+                faces_given=faces_given,
+                handle=handle,
+            )
+        finally:
+            # 生成式模型的峰值内存不该留在池里；失败也释放。
+            try:
+                pool.release("gpen")
+            except WorkerError:
+                pass
+
     def _abs_path(self, params: dict[str, Any], method: str) -> str:
         raw = str(params.get("input") or "")
         if not raw:
@@ -571,6 +602,7 @@ HANDLERS: dict[str, Handler] = {
     "qc": Runtime.qc,
     "diff": Runtime.diff,
     "identity": Runtime.identity,
+    "restore": Runtime.restore,
     "fingerprint": Runtime.fingerprint,
     "_selftest_dirty": Runtime.selftest_dirty,
     "_selftest_sleep": Runtime.selftest_sleep,

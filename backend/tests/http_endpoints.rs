@@ -10,7 +10,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use whiten_backend::api::{router, AppState};
-use whiten_backend::config::Config;
+use whiten_backend::config::{Config, RestorePolicy};
 use whiten_backend::worker::{SpawnConfig, Worker};
 
 fn project_root() -> PathBuf {
@@ -66,18 +66,31 @@ fn prepare_root() -> Option<(tempfile::TempDir, PathBuf)> {
 }
 
 async fn setup() -> Option<(tempfile::TempDir, AppState)> {
+    setup_with(None, Vec::new()).await
+}
+
+/// 定制配置的测试入口：`policy` 覆盖 RESTORE_POLICY，`extra` 追加 worker 环境变量。
+async fn setup_with(
+    policy: Option<RestorePolicy>,
+    extra: Vec<(&str, &str)>,
+) -> Option<(tempfile::TempDir, AppState)> {
     let (dir, _samples) = prepare_root()?;
     let root = project_root();
     let python = find_python(&root)?;
-    let cfg = Config::from_root(dir.path()).expect("配置应能装配");
+    let mut cfg = Config::from_root(dir.path()).expect("配置应能装配");
+    if let Some(policy) = policy {
+        cfg.restore_policy = policy;
+    }
     cfg.ensure_dirs().expect("目录应能创建");
+    let mut env = vec![("WHITEN_WARMUP".to_string(), "off".to_string())];
+    env.extend(extra.into_iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let worker = Worker::start(SpawnConfig {
         python,
         root: dir.path().to_path_buf(),
         worker_dir: root.join("worker"),
         models_dir: root.join("models"),
         device: "cpu".to_string(),
-        extra_env: vec![("WHITEN_WARMUP".to_string(), "off".to_string())],
+        extra_env: env,
     })
     .await
     .expect("worker 应能启动");
@@ -439,6 +452,205 @@ async fn identity_measures_same_person_and_degrades_without_face() {
     assert_eq!(arcface["pinned"], true, "{pool}");
     assert_eq!(arcface["size_mb"], 13, "{pool}");
     assert!(pool["hot"].as_array().unwrap().len() <= 6, "{pool}");
+
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn restore_policy_off_returns_restore_disabled() {
+    let Some((_dir, state)) = setup_with(Some(RestorePolicy::Off), Vec::new()).await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/restore",
+        json!({ "image_id": id, "reason": "用户说脸糊" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "restore_disabled", "{body}");
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn restore_requires_reason_and_face_gate() {
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/restore",
+        json!({ "image_id": id, "reason": "   " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bad_request", "{body}");
+
+    // 没有人脸：门禁直接拒绝，不扣配额、不建产物。
+    let noface = new_session(&state, "noface.png").await;
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/restore",
+        json!({ "image_id": noface, "reason": "试试" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], "gate_rejected", "{body}");
+    let (_, session) = call(&state, "GET", &format!("/session/{noface}"), json!({})).await;
+    assert_eq!(session["quota"]["restores_used"], 0, "{session}");
+    assert_eq!(session["artifacts"].as_array().unwrap().len(), 0, "{session}");
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn restore_rejects_gate_verdict_reject() {
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    // 传一张"人脸太小"的框，让 gate 给出 reject（真实路径：/analyze 接受上游检测结果）。
+    let (_, gate) = call(
+        &state,
+        "POST",
+        "/analyze",
+        json!({ "image_id": id, "faces": [{ "bbox": [10, 10, 50, 50] }] }),
+    )
+    .await;
+    assert_eq!(gate["verdict"], "reject", "{gate}");
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/restore",
+        json!({ "image_id": id, "reason": "想修" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], "gate_rejected", "{body}");
+
+    let (_, session) = call(&state, "GET", &format!("/session/{id}"), json!({})).await;
+    assert_eq!(session["quota"]["restores_used"], 0, "{session}");
+    assert_eq!(session["artifacts"].as_array().unwrap().len(), 0, "{session}");
+    shutdown_all(&state).await;
+}
+
+fn has_gpen() -> bool {
+    project_root()
+        .join("models")
+        .join("gpen")
+        .join("pytorch_model.pt")
+        .is_file()
+}
+
+#[tokio::test]
+async fn restore_applies_with_identity_and_qc() {
+    if !has_gpen() {
+        eprintln!("跳过：找不到 models/gpen/pytorch_model.pt（271MB，不入库）");
+        return;
+    }
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    let (status, gate) = call(&state, "POST", "/analyze", json!({ "image_id": id })).await;
+    assert_eq!(status, StatusCode::OK, "{gate}");
+    assert_ne!(gate["verdict"], "reject", "{gate}");
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/restore",
+        json!({ "image_id": id, "reason": "用户说人脸糊，想修复" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], true, "{body}");
+    assert_eq!(body["rolled_back"], false, "{body}");
+    assert_eq!(body["identity"]["aligned"], true, "{body}");
+    assert_eq!(body["identity"]["pass"], true, "{body}");
+    assert!(
+        body["identity"]["cosine"].as_f64().unwrap() >= 0.72,
+        "{body}"
+    );
+    let roi = body["qc"]["checks"]
+        .as_array()
+        .expect("应有 qc checks")
+        .iter()
+        .find(|c| c["name"] == "roi_outside_identical")
+        .expect("应有 roi 检查");
+    assert_eq!(roi["status"], "pass", "{roi}");
+    assert_eq!(roi["value"], 0, "{roi}");
+
+    let session = &body["session"];
+    assert_eq!(session["pointer"], 1, "{session}");
+    assert_eq!(session["artifacts"].as_array().unwrap().len(), 1, "{session}");
+    assert_eq!(session["quota"]["restores_used"], 1, "{session}");
+    assert_eq!(session["quota"]["changes_used"], 1, "{session}");
+    assert!(
+        session["current"].as_str().unwrap().contains("01_restore"),
+        "{session}"
+    );
+
+    // GPEN 用完即释放，不常驻。
+    let (_, pool) = call(&state, "GET", "/pool", json!({})).await;
+    assert!(
+        !pool["hot"].as_array().unwrap().iter().any(|m| m == "gpen"),
+        "{pool}"
+    );
+
+    // 1 次/会话：第二次直接 429。
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/restore",
+        json!({ "image_id": session["image_id"], "reason": "再来一次" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"]["code"], "quota_exceeded", "{body}");
+
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn restore_rolls_back_when_identity_fails() {
+    if !has_gpen() {
+        eprintln!("跳过：找不到 models/gpen/pytorch_model.pt（271MB，不入库）");
+        return;
+    }
+    // 把阈值抬到 0.99：同图预检（~1.0）能过，GPEN 产物（实测 0.9494）过不了。
+    // 这条路径不靠造假，走的是真实的"复检不过 → 丢暂存、指针不动"。
+    let Some((_dir, state)) =
+        setup_with(None, vec![("WHITEN_IDENTITY_THRESHOLD", "0.99")]).await
+    else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    call(&state, "POST", "/analyze", json!({ "image_id": id })).await;
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/restore",
+        json!({ "image_id": id, "reason": "故意触发身份回退" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], false, "{body}");
+    assert_eq!(body["rolled_back"], true, "{body}");
+    assert_eq!(body["restore"]["rolled_back_reason"], "identity", "{body}");
+    assert_eq!(body["identity"]["pass"], false, "{body}");
+
+    let session = &body["session"];
+    assert_eq!(session["pointer"], 0, "回退后指针必须原地不动：{session}");
+    assert_eq!(session["artifacts"].as_array().unwrap().len(), 0, "{session}");
+    assert_eq!(session["quota"]["restores_used"], 1, "{session}");
+    assert_eq!(session["quota"]["changes_used"], 1, "{session}");
 
     shutdown_all(&state).await;
 }

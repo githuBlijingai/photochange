@@ -49,7 +49,25 @@ ARCFACE_TEMPLATE = np.array(
 )
 
 # 同一人的余弦下限。PLAN 7.6：restore 之后 identity < 0.72 自动回退指针。
-PASS_THRESHOLD = 0.72
+DEFAULT_PASS_THRESHOLD = 0.72
+
+
+def pass_threshold() -> float:
+    """业务阈值只留一处：默认 0.72，阶段 16 回标时可用环境变量覆盖。
+
+    Rust 侧不重复写死阈值，直接用 identity 返回的 `pass` / `threshold`。
+    """
+    raw = os.environ.get("WHITEN_IDENTITY_THRESHOLD", "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_PASS_THRESHOLD
+    except ValueError:
+        value = DEFAULT_PASS_THRESHOLD
+    if not (0.0 <= value <= 1.0):
+        return DEFAULT_PASS_THRESHOLD
+    return value
+
+
+PASS_THRESHOLD = DEFAULT_PASS_THRESHOLD
 
 # 偏侧超过这个角度时，5 点本身已经不可靠，宁可不给结论。
 MAX_YAW_DEG = 45.0
@@ -340,7 +358,8 @@ def compare(
     else:
         failing = None
         reason = None
-        passed = bool(cosine is not None and cosine >= PASS_THRESHOLD)
+        threshold = pass_threshold()
+        passed = bool(cosine is not None and cosine >= threshold)
         verdict = "pass" if passed else "fail"
 
     result: dict[str, Any] = {
@@ -349,7 +368,7 @@ def compare(
         "aligned": both_aligned,
         "degraded": not both_aligned,
         "verdict": verdict,
-        "threshold": PASS_THRESHOLD,
+        "threshold": pass_threshold(),
         "reason": reason,
         "failing_side": failing,
         "model": f"{MODEL_DIR}/{MODEL_FILE}",

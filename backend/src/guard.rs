@@ -536,6 +536,12 @@ impl Quota {
         }
     }
 
+    /// 人脸修复失败时退还（它同时占变更与修复两个额度）。
+    pub fn refund_restore(&mut self) {
+        self.changes = self.changes.saturating_sub(1);
+        self.restores = self.restores.saturating_sub(1);
+    }
+
     /// 超分失败时退还（它同时占变更与超分两个额度）。
     pub fn refund_upscale(&mut self) {
         self.changes = self.changes.saturating_sub(1);

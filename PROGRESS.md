@@ -20,12 +20,27 @@
 | 9 | 常驻池 + 队列 | ✅ | 预热改按评分挑前 3（`WHITEN_WARMUP=auto`，实测 `sr_swin2sr/retouch/retinaface`）；TTL 巡检任务 60s 一轮、队列忙时跳过，实测 `ttl_unloads 3` 且计数保留（retinaface 9 / retouch 19 / sr 14）；同模型并发只加载一次（`pool_reentry` 闸门 + 测试）；`/pool` 增 `queue_depth`、`fast_worker`、`stale` 兜底；**QC 快通道**：第二个 worker 跑 `/qc`、`/diff`、指纹，模型 worker 被占住 3s 时 `/qc` <2s 返回、实测 0.04s；Python 123 项、Rust 78 单测 + 16 集成全过、0 warning；细节见 docs/12 |
 | 10 | 质量评估 + pose 进 gate | ✅ | **MUSIQ 可用**（vendor 的纯 PyTorch 实现，权重 104MB 不入库）：face_test **68.76** vs 高斯模糊 **18.57**、smile **74.32**，加载 1.6s、单张 1.4s；权重缺失时 `/metrics` 降级手工分（89.1 vs 54.7）并写原因、`score_source` 标明来源；`/analyze` 用 FaceMesh 算 yaw/roll/eye_open 交给 gate（face_test 33.9°→warn、smile 眯眼 0.238→warn、retouch_example_1 -0.6°→pass），`landmarks.points=478`；检查类端点只占 checks；Python 133 项、Rust 78 单测 + 18 集成全过、0 warning；细节见 docs/13 |
 | 11 | 身份一致性 | ✅ | ArcFace `w600k_mbf` 13MB ONNX（onnxruntime CPU，94–128ms/对）：同人同机位 **0.9672**、同人跨姿势 **0.7248**（167MB 的 r50 也只有 0.767），不同人 0.106/0.102/0.028 全部 <0.5；`POST /identity` 真服务通过；`aligned:false` 覆盖 `no_face`/`pose`/`pose_unavailable`（合成侧脸 yaw 45.5°→degraded、黑块遮脸→no_face、cosine 为 null），不假通过；`/pool` 实测 arcface `hot + pinned + 13MB`；Python 145 项（+12）、Rust 78 单测 + 19 集成（1 ignored）全过、0 warning；细节见 docs/14 |
-| 12 | 人脸修复（agent 决定） | ⬜ | |
+| 12 | 人脸修复（agent 决定） | ✅ | GPEN 512（`pytorch_model.pt` 271MB 不入库，vendor 纯 torch，71M 参数）：加载 3.6–14s、单张 **6–12s**、峰值 RSS 1496MB、用完即 release；`POST /restore` 按 policy→reason→gate→identity 预检→配额→生成→identity 复检+QC 顺序执行；`off` → 403 `restore_disabled`，无脸/gate reject → 422 且 0 配额，reason 空 → 400；成功（face_test，默认 strength 0.8）identity **0.9619**、`roi_outside_identical=0`、`pointer 1`、`restores_used 1`、第二次 429；身份回退实测（阈值抬到 0.99）`applied:false`、pointer 0、产物为空、配额仍 1；Python 150 项（+5）、Rust 78 单测 + 24 集成（1 ignored）全过、0 warning；细节见 docs/15 |
 | 13 | HTTP API + rt CLI + undo | ⬜ | |
 | 14 | 终端向导 | ⬜ | |
 | 15 | Pi 接入 + 裁片自检闭环 | ⬜ | |
 | 16 | 端到端 + 阈值标定 | ⬜ | |
 | 17 | **记忆层** | ✅ | `cargo test` 63 单测 + 6 集成全过；Python 17 项全过；冒烟：冷启动 `available=false`、同标签记录 3 次后 `advisory_only=false`、同图二次进入命中指纹+经验、`/memory/stats` 与 `rollback` 正确、`memory/` 里 grep 不到 base64 与 sessions 路径；细节见 [docs/03-memory.md](docs/03-memory.md) |
+
+## 阶段 12 交付物（人脸修复）
+
+```
+worker/whiten_worker/restore.py     GPEN 512 推理、5 点对齐、羽化贴回、二值 ROI mask
+worker/whiten_worker/models/vendor/gpen/gpen.py   生成器结构（ModelScope, Apache-2.0）
+worker/whiten_worker/models/vendor/gpen/ops.py    FusedLeakyReLU / upfirdn2d 纯 PyTorch
+worker/whiten_worker/__main__.py    restore 方法（ensure → 推理 → release）
+worker/tests/test_restore.py        5 项（几何 3 + 真权重 2）
+backend/src/api.rs                  POST /restore：policy/reason/gate/identity/QC/回退
+backend/src/guard.rs                refund_restore（worker 报错才退）
+backend/src/error.rs                identity_unavailable/identity_drift → 422
+backend/tests/http_endpoints.rs     5 项（off/reason/gate reject/成功/身份回退）
+docs/15-restore.md
+```
 
 ## 阶段 11 交付物（身份一致性）
 
