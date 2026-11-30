@@ -52,6 +52,9 @@ jobs:
             Copy-Item -LiteralPath $resolved -Destination $path
           }
           Write-Host "materialized $($links.Count) HF files"
+          # 快照已是真实文件，blobs 只是同一份权重的副本；删掉能省约 97MB。
+          # 实测 HF_HUB_OFFLINE=1 仍能加载（Swin2SR 12,054,643 参数）。
+          Remove-Item models/hf/hub/blobs -Recurse -Force
 
       - name: Package bundle
         shell: pwsh
