@@ -403,3 +403,16 @@
   失败或 `WHITEN_AUTO_PREFETCH=off` 才给 README 手动步骤。
   Rust 只判文件存在性，大小/SHA-256 仍只由 `prefetch.py` 维护一份。
 - 代价：首次启动多约 600MB 流量；换来的是一条命令即用，失败路径也有明确兜底。
+
+## D-042 Pi 运行时放项目内，launch 固定查找顺序
+
+- 背景：阶段 15 要用 Pi，但本机系统的 Node 18 不满足 Pi（npm 包
+  `@earendil-works/pi-coding-agent`，要求 Node >= 22.19），且家目录只读，
+  Pi 默认的 `~/.pi/agent` 无法创建。把 Node/Pi 装到系统 PATH 也不现实。
+- 决定：Node 26.13.1 + Pi 1.7.0 装在项目内 `.pi-runtime/`（`node/`、`pi/`、`agent/`，
+  已 gitignore）；`whiten-setup launch` 按 `PI_BIN` > `.pi-runtime/pi/bin/pi` > PATH 查找，
+  用项目内这份时自动把 `.pi-runtime/node/bin` 前置到 PATH，并在未设置时把
+  `PI_CODING_AGENT_DIR` 指向 `.pi-runtime/agent`。`check` 的 Node 检查同样优先用项目内 Node，
+  阈值从 >=20 改为 >=22.19（与 Pi 实际要求一致）。
+- 代价：多一份约 400MB 的运行时（不入库、换机器按文档重装）；换来的是 `launch` 一条命令
+  可重复，不受系统 Node 与家目录权限影响。

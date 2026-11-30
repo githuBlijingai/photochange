@@ -119,12 +119,13 @@ $ whiten-setup launch
 错误：找不到 pi 命令；请先安装 Pi 并确认在 PATH 里     # exit 1
 ```
 
-本机没装 Pi，所以 `launch` 只能验证到"服务就绪 + 正确报错"这一步；`pi` 真正接起来
-属于阶段 15。
+现在项目内已经有 Pi（见第 9 节）。本机没有可用的模型 Key，所以用 stub 替 `pi` 验证了
+拉起链路：`启动 pi（/tmp/pi-stub.py，工作目录 …）`，stub 收到 `WHITEN_SERVER` 并 exit 0；
+真 Pi 的 TUI 与模型登录留阶段 15。
 
 ## 5. `check` / `deps` 的实测与坑
 
-本机 `check`：
+阶段 14 时本机 `check`（系统 Node 18，被门禁拦下）：
 
 ```
 ✅ Python 3.12.3
@@ -134,7 +135,9 @@ $ whiten-setup launch
 错误：1 项检查未通过                    # exit 1
 ```
 
-这是真实现状：开发机 Node 18，`all` 会在这里停下，符合"不满足就给安装指引"的预期。
+现在项目内装了 Node 26.13.1 + Pi 1.7.0（`.pi-runtime/`），`check` 会优先用自带 Node，
+Node 一项变成 `✅ v26.13.1`；本机磁盘因为多了这份运行时降到 3.4GB，仍会触发 >=4GB 门禁
+（目标机 16GB 不受影响）。cargo 一项需要 `CARGO_HOME/PATH`，这是环境变量问题，不是缺失。
 
 `deps` 的坑：uv 默认缓存目录 `~/.cache/uv` 在本机不可写，第一次跑报
 `Could not create temporary file: Read-only file system`。修复：
@@ -154,17 +157,47 @@ $ whiten-setup launch
 ## 7. 测试
 
 ```bash
-cd whiten && cargo test --bin whiten-setup          # 4 项
+cd whiten && cargo test --bin whiten-setup          # 7 项
 cd whiten/worker && ../.venv/bin/python -m unittest tests.test_prefetch -v  # 9 项
 ```
 
 覆盖：env 渲染/解析、Key 掩码、服务商表、超时/不可达分类、权重表唯一性、
-外部权重 URL+SHA、仓库权重存在、缺文件/大小不符、HF 缓存识别、`--check` 返回码（含 HF 缺失）。
+外部权重 URL+SHA、仓库权重存在、缺文件/大小不符、HF 缓存识别、`--check` 返回码（含 HF 缺失）、
+项目内 Pi 查找与 Node PATH/agent 注入、Node 22.19 阈值。
 
 ## 8. 未验证 / 边界
 
 - **Windows 未实机**：`icacls`、`.venv/Scripts/python.exe`、`uv` 的 Windows 行为都只是按
   文档写的；目标机第一次跑 `check`/`deps` 时要重点看。
-- **Pi 未安装**：`launch` 的 `pi` 启动部分没跑过，阶段 15 接。
+- **Pi 的 TUI 没真跑**：已装 1.7.0 并用 stub 验证了 `launch` 的查找/环境注入，但模型登录、
+  `.pi` 下的 skill 与真实对话要等阶段 15；本机也没有可用的 provider Key。
 - 服务商默认模型会随各家 API 更新而变化；向导允许改 Base URL 与模型名，不靠默认值赌。
-- `all` 在本机被 Node 18 拦下，没有完整跑过；这是预期的门禁行为。
+- `all` 在系统 Node 18 时会被拦下；`.pi-runtime` 就位后 Node 一项会通过。
+
+## 9. 项目内 Pi 运行时（阶段 15 前置）
+
+Node 26.13.1 与 Pi 1.7.0 装在 `.pi-runtime/`（已 gitignore，不入库）：
+
+```
+.pi-runtime/
+  node/    Node 26.13.1（npm 的 pi 是 #!/usr/bin/env node，必须用它）
+  pi/      npm 全局前缀，bin/pi + node_modules/@earendil-works/pi-coding-agent
+  agent/   PI_CODING_AGENT_DIR（本机 ~ 只读，默认 ~/.pi/agent 会 mkdir 失败）
+```
+
+`find_pi` 的查找顺序：`PI_BIN` > `.pi-runtime/pi/bin/pi` > PATH。项目内优先，保证用的是
+仓库固定的版本。用项目内 Pi 时会自动做两件事：
+
+- 把 `.pi-runtime/node/bin` 前置到子进程 PATH；
+- 若外部没设 `PI_CODING_AGENT_DIR`，指向 `.pi-runtime/agent`。
+
+安装（Node 22.19+ 已在 PATH 时）：
+
+```bash
+npm install -g --ignore-scripts --prefix .pi-runtime/pi @earendil-works/pi-coding-agent
+# 校验
+.pi-runtime/pi/bin/pi --version     # 1.7.0
+```
+
+`pi --help` 在没有 provider 时会先提示 `No models available`，这是正常的；模型登录/Key
+配置留阶段 15（PLAN 要求 Key 只进 `.env`，不进 `.pi`）。

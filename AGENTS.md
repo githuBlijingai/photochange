@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-041，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-042，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -40,6 +40,12 @@ python3.12 -m venv .venv
 #    - models/retouch/joint_20210926.pth（218MB，去瑕疵，阶段未实现）
 #    自动下载失败（离线/代理/磁盘满）才按 README「手动下载的权重」手动补；也可重跑 whiten-setup prefetch。
 #    离线机器用 WHITEN_AUTO_PREFETCH=off 关掉自动下载。
+
+# 4) Pi（可选，whiten-setup launch 用）：Node >= 22.19 + Pi 1.7.0
+#    已装在项目内 .pi-runtime/（不入库）：node/、pi/、agent/
+npm install -g --ignore-scripts --prefix .pi-runtime/pi @earendil-works/pi-coding-agent
+#    launch 查找顺序 PI_BIN > .pi-runtime/pi/bin/pi > PATH；用项目内那份时自动补 Node PATH
+#    与 PI_CODING_AGENT_DIR，见 docs/17-wizard.md 第 9 节
 ```
 
 Windows 上把 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。
@@ -56,7 +62,7 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 90 单测（lib 84 + rt 2 + setup 4）+ 30 集成（1 ignored）、0 warning；Python 159 项（1 skipped）。
+当前基线：Rust 93 单测（lib 84 + rt 2 + setup 7）+ 30 集成（1 ignored）、0 warning；Python 159 项（1 skipped）。
 
 ## 千万不要提交
 
@@ -80,5 +86,5 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 - 已完成 15 个编号阶段（PLAN 1–14、17 记忆层）+ 一轮加固轮；阶段 15–16 待做。
 - 下一步：**阶段 15 Pi 接入 + 裁片自检闭环**。之后 16 端到端标定。
 - 外部权重不再要求用户手动下：见 `docs/18-auto-weights.md`（launch 前台下、server 后台下，失败才给手动步骤）。
-- 已知边角：`face_hash` 已实现但未接进记忆层、`attempts.jsonl` 未做；GPEN 权重 271MB 不入库；`/ground` 仍 501（D-038）；队列优先级带去重未做；向导的 Windows/Pi 路径未实机；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
+- 已知边角：`face_hash` 已实现但未接进记忆层、`attempts.jsonl` 未做；GPEN 权重 271MB 不入库；`/ground` 仍 501（D-038）；队列优先级带去重未做；向导的 Windows 路径未实机（Pi 用 stub 验证过 launch）；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
   Windows 未实机验证。

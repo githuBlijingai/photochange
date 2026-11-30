@@ -68,6 +68,32 @@ backend/tests/http_endpoints.rs     2 项（/health.weights、下载期间 resto
 docs/18-auto-weights.md
 ```
 
+## 增量：项目内 Pi 运行时（阶段 15 前置）
+
+本机 Node 18 不满足 Pi（要求 >= 22.19），且家目录只读。把 Node 26.13.1 + Pi 1.7.0 装进
+项目内 `.pi-runtime/`（`node/`、`pi/`、`agent/`，已 gitignore），`whiten-setup` 优先用它：
+
+| 项 | 行为 |
+|---|---|
+| 查找顺序 | `PI_BIN` > `.pi-runtime/pi/bin/pi` > PATH |
+| 用项目内 Pi | 自动把 `.pi-runtime/node/bin` 前置到 PATH，并设 `PI_CODING_AGENT_DIR=.pi-runtime/agent` |
+| `check` 的 Node | 优先检测项目内 Node，阈值改 >= 22.19（Pi 的实际要求） |
+
+实测：
+
+- `pi --version` → `1.7.0`；`pi --help` 正常，提示 `No models available`（还没有 provider Key）。
+- `whiten-setup launch` 用 stub 替 pi：权重检查 → 10s 服务 ready →
+  `启动 pi（/tmp/pi-stub.py，工作目录 …）`，stub 收到 `WHITEN_SERVER=http://127.0.0.1:18794`，exit 0。
+- `check`：Python 3.12.3 ✅ / Node v26.13.1 ✅ / cargo（没带 `CARGO_HOME` 时 ❌）/
+  磁盘 3.4GB ❌（多了 Pi 运行时后低于 4GB 门禁；目标机 16GB 不受影响）。
+- 测试：Rust setup 7 项（+3：本地 Pi 查找、Node PATH/agent 注入、Node 22.19 阈值），总 93 单测 + 30 集成。
+
+```
+.pi-runtime/                         Node 26.13.1 + Pi 1.7.0 + agent 目录（不入库）
+backend/src/bin/setup.rs             find_pi / pi_env / local_node；launch 与 check 接入
+docs/17-wizard.md                    第 9 节：安装、查找顺序、agent 目录
+```
+
 ## 阶段 13 交付物（API 收口 + CLI + undo）
 
 ```

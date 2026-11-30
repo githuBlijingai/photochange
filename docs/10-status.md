@@ -1,4 +1,4 @@
-# 进度总览（2026-11-29 23:00 快照）
+# 进度总览（2026-11-29 23:10 快照）
 
 > 这是某一时刻的**完整快照**，用于快速回答"走到哪了、还剩什么"。
 > 逐阶段的验收证据以 `../PROGRESS.md` 为准；设计细节在各阶段文档。本文件只在
@@ -13,7 +13,7 @@
 | 计划书 | `/home/lijinghai/DS Bot/whiten/PLAN.md`（v5.2，17 个阶段） |
 | 进度表 | `/home/lijinghai/DS Bot/whiten/PROGRESS.md` |
 | 开发记录 | `/home/lijinghai/DS Bot/whiten/docs/`（本目录） |
-| 决策记录 | `/home/lijinghai/DS Bot/whiten/docs/decisions.md`（D-001 ~ D-041） |
+| 决策记录 | `/home/lijinghai/DS Bot/whiten/docs/decisions.md`（D-001 ~ D-042） |
 | Rust 后端 | `backend/src/`：`api.rs`（HTTP）、`session.rs`（会话/undo）、`guard.rs`（白名单/配额）、`worker/`（子进程协议）、`weights.rs`（外部权重自动下载）、`memory/`（记忆层） |
 | Python worker | `worker/whiten_worker/`：`__main__.py`（JSONL 主循环）、`ops.py`、`whiten.py`、`teeth.py`、`landmarks.py`、`parse.py`、`qa.py`、`identity.py`、`restore.py`、`view.py`、`prefetch.py`、`qc.py`、`gate.py`、`models/` |
 | 模型权重 | `models/`（813MB，含 104MB MUSIQ、271MB GPEN；`models/hf/` Swin2SR 93MB） |
@@ -21,6 +21,7 @@
 | 样例图 | `samples/`（人脸、暖光、微笑 CC0、超分输入等） |
 | 运行时产物 | `sessions/`（会话与产物）、`renders/`、`memory/`（指纹与经验库） |
 | 目标运行机 | Windows `d:\美白\`（开发验证在 Linux x86_64） |
+| Pi / Node | 项目内 `.pi-runtime/`：Node 26.13.1 + Pi 1.7.0（不入库）；launch 优先用它 |
 
 环境变量（每个新 shell 都要）：
 
@@ -53,13 +54,14 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 | 17 | 记忆层（提前做） | 三层记忆、pHash 指纹、n<3 经验只展示不推荐、原子写、库内无图 |
 | 加固轮 | 阶段 5 后按错误类型二轮排查 | 修 6 个静默错误：多脸取错对象、断连产物悬空、同会话并发交错、undo 后 mask 残留、tile 网格未落盘、尺寸变化仍逐像素比 |
 
-另有增量（不计入阶段编号）：**外部权重首次启动自动下载**。`whiten-setup launch` 前台带进度、
+另有增量（不计入阶段编号）：**外部权重首次启动自动下载**、**项目内 Pi 运行时**。`whiten-setup launch` 前台带进度、
 `whiten-server` 后台下载，`/health.weights` 暴露状态，`/restore` 在下载中返回 503 带进度、
 失败才给 README 手动步骤；`WHITEN_AUTO_PREFETCH=off` 可关。细节见 `docs/18-auto-weights.md`。
+Pi 运行时与 launch 的查找顺序见 `docs/17-wizard.md` 第 9 节。
 
 当前测试基线：
 
-- Rust：`90` 单测（lib 84 + rt 2 + setup 4）+ `30` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
+- Rust：`93` 单测（lib 84 + rt 2 + setup 7）+ `30` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
 - Python：`159` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
 
 ## 3. 剩余：2 个编号阶段（15–16）
@@ -76,7 +78,7 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 3. **牙齿/眼白阈值是经验值**：等阶段 16 用样例回标。
 4. **Windows 未实机验证**：目前只在 Linux 跑通；待验证项是 `.venv/Scripts/python.exe` 路径、torch 安装源、icacls 与长路径（阶段 14 适配）。
 6. **`/ground` 仍 501**：GroundingDINO 690MB + SlimSAM 300MB，本机 3GB 内存跑不动（D-038）；队列优先级带/去重键也未做。
-7. **向导的 Windows / Pi 路径未实机**：本机 Node 18（`check` 会拦）、没装 Pi；`launch` 只验证到“服务 ready + 缺 pi 报错”。
+7. **向导的 Windows 路径未实机**：Pi 已装项目内（1.7.0）并用 stub 验证了 launch，但真 TUI、模型登录与 `.pi` skill 留阶段 15；Windows 的 `icacls`/`pi.cmd` 未实机。
 5. **人脸检测仍是 YuNet**：阶段 10 换 RetinaFace（计划），FaceMesh 关键点已在阶段 7 提前接入。
 
 ## 5. 怎么继续

@@ -33,3 +33,5 @@ models/gpen/*.pt
 
 # whiten-setup 的 uv 缓存
 .uv-cache/
+# 项目内 Pi + Node（whiten-setup launch 用，不入库）
+.pi-runtime/
