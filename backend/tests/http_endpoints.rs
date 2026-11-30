@@ -656,6 +656,145 @@ async fn restore_rolls_back_when_identity_fails() {
 }
 
 #[tokio::test]
+async fn preview_and_crop_are_check_only() {
+    let Some((dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    call(&state, "POST", "/analyze", json!({ "image_id": id })).await;
+
+    let (status, preview) = call(&state, "GET", &format!("/preview/{id}"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let path = preview["path"].as_str().expect("预览应有 path");
+    assert!(Path::new(path).exists(), "预览文件必须落盘");
+    assert_eq!(preview["width"], 512, "{preview}");
+
+    let (status, crop) =
+        call(&state, "GET", &format!("/crop/{id}?face=0&size=512"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{crop}");
+    let path = crop["path"].as_str().expect("裁片应有 path");
+    assert!(Path::new(path).exists(), "裁片文件必须落盘");
+    assert_eq!(crop["width"].as_u64().unwrap().max(crop["height"].as_u64().unwrap()), 512);
+    assert!(crop["scale"].as_f64().unwrap() > 0.0, "{crop}");
+
+    // 越界的人脸序号是参数错误，不是 500。
+    let (status, body) = call(&state, "GET", &format!("/crop/{id}?face=9"), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // 检查类不动变更配额。
+    let (_, session) = call(&state, "GET", &format!("/session/{id}"), json!({})).await;
+    assert_eq!(session["quota"]["changes_used"], 0, "{session}");
+    assert_eq!(session["quota"]["checks_used"], 3, "{session}");
+    assert_eq!(session["artifacts"].as_array().unwrap().len(), 0, "{session}");
+    let _ = dir;
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn export_checks_identity_and_qc() {
+    let Some((dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    call(&state, "POST", "/analyze", json!({ "image_id": id })).await;
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/op",
+        json!({ "image_id": id, "op": "brighten", "strength": 0.15 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(&state, "POST", "/export", json!({ "image_id": id })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pointer"], 1, "{body}");
+    assert_eq!(body["identity"]["pass"], true, "{body}");
+    let path = body["path"].as_str().unwrap();
+    assert!(Path::new(path).exists(), "导出文件必须存在：{path}");
+    assert!(
+        Path::new(path).starts_with(dir.path().join("renders")),
+        "必须落在 renders/ 里：{path}"
+    );
+
+    // QC fail：smile + strength=1.0 的美白会 fail，但不带 force 不许导出。
+    let smile = new_session(&state, "smile.png").await;
+    call(&state, "POST", "/analyze", json!({ "image_id": smile })).await;
+    let (status, whiten) = call(
+        &state,
+        "POST",
+        "/whiten",
+        json!({ "image_id": smile, "strength": 1.0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{whiten}");
+    assert_eq!(whiten["result"]["qc"]["pass"], false, "{whiten}");
+
+    let (status, body) = call(&state, "POST", "/export", json!({ "image_id": smile })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "qc_failed", "{body}");
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/export",
+        json!({ "image_id": smile, "force": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["forced"], true, "{body}");
+    assert_eq!(body["qc"]["pass"], false, "{body}");
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn undo_walks_back_and_still_exports() {
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    call(&state, "POST", "/analyze", json!({ "image_id": id, "force": true })).await;
+    call(
+        &state,
+        "POST",
+        "/op",
+        json!({ "image_id": id, "op": "brighten", "strength": 0.15 }),
+    )
+    .await;
+    call(
+        &state,
+        "POST",
+        "/op",
+        json!({ "image_id": id, "op": "contrast", "strength": 0.2 }),
+    )
+    .await;
+
+    let (_, session) = call(&state, "GET", &format!("/session/{id}"), json!({})).await;
+    assert_eq!(session["pointer"], 2, "{session}");
+
+    let (status, body) = call(&state, "POST", &format!("/session/{id}/undo"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pointer"], 1, "{body}");
+    let (status, export) = call(&state, "POST", "/export", json!({ "image_id": id, "force": true })).await;
+    assert_eq!(status, StatusCode::OK, "{export}");
+    assert_eq!(export["pointer"], 1, "{export}");
+    assert!(export["kind"].as_str().unwrap().contains("brighten"), "{export}");
+
+    let (status, body) = call(&state, "POST", &format!("/session/{id}/undo"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pointer"], 0, "{body}");
+    let (status, export) = call(&state, "POST", "/export", json!({ "image_id": id, "force": true })).await;
+    assert_eq!(status, StatusCode::OK, "{export}");
+    assert_eq!(export["pointer"], 0, "{export}");
+    assert_eq!(export["kind"], "original", "{export}");
+
+    // 已经在原图，再 undo 是 409 而不是 500。
+    let (status, body) = call(&state, "POST", &format!("/session/{id}/undo"), json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
 async fn metrics_reports_quality_with_or_without_musiq() {
     let Some((_dir, state)) = setup().await else {
         return;

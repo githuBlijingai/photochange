@@ -333,3 +333,35 @@
   有不可绕过的上限，且失败时状态干净（指针、产物、mask 都回到上一张合格图）。
 - 默认 `strength=0.8`：实测 face_test identity 0.9619；1.0 时 0.9494，都过闸门，
   但 0.8 保留更多原肤质。
+
+## D-036 导出的硬规则：identity 不可绕过，QC 可用 force 跳过
+
+- 背景：PLAN 8.4 要求"导出哪一版 agent 定，但 identity 必须过；qc 有 fail 时要求
+  `--force`"。需要一个明确的端点行为，而不是让 agent 自己记得检查。
+- 决定：`POST /export` 在 Rust 侧重新算 `identity(original, current)`（有人脸时），
+  `aligned=false` 或 `pass=false` 一律 422 `identity_failed`，`force` **不能**绕过；
+  QC 用产物提交时的结论，`pass=false` 且未带 `force` 返回 409 `qc_failed` 并列出
+  fail 项。导出到 `renders/{id8}_{pointer:02}_{kind}.png`，同名覆盖，不占配额。
+- 代价：每次导出多一次 ArcFace 比对（~0.1s）；换来的是"改脸后的图"不可能被
+  悄悄导出，且 agent 的 `--force` 语义只有一层（只作用于 QC）。
+
+## D-037 rt 用项目内 `.rt-context.json` 记住当前会话
+
+- 背景：PLAN 8.3 的 CLI 是 `rt session <img>` 之后 `rt analyze` / `rt qc` 这样用，
+  需要"当前会话"的概念；Pi 每次 bash 调用都是新进程。
+- 决定：`rt session` 把 `{server, image_id}` 原子写进项目根（`WHITEN_ROOT` 或 cwd）的
+  `.rt-context.json`，后续命令默认读它；全局 `--image` 覆盖。退出码固定：
+  成功 0、后端错误 1、连不上/协议错误 2；错误一律中文 + hint 到 stderr。
+- 代价：多一个本地状态文件（已 gitignore）；换来的是 agent 不用在每步自己拼
+  image_id，也不会把会话状态塞进对话上下文。
+
+## D-038 `/ground` 与队列优先级带推迟到目标机
+
+- 背景：阶段 13 的验收写"全部端点跑通"，但 `/ground` 需要 GroundingDINO-tiny
+  （690MB）+ SlimSAM（300MB），本机只有 3GB 内存、约 1GB 可用，SAM 的 1024
+  输入编码器会 OOM；队列优先级带（PLAN 7.4）也需要真实耗时分布才好定阈值。
+- 决定：`/ground` 保持 501（能力保留在 registry/PLAN，不砍），等目标 Windows 机
+  （16GB）接；队列优先级带与去重键留给阶段 16 标定后做。当前"单模型 worker +
+  QC 独立快通道"已满足交互路径：长任务不挡 QC，检查类不排队。
+- 代价：v5 的开放词汇定位本机不可用；换来的是不在 3GB 机器上写一套跑不通、
+  无法给出真实数字的模型接入代码。

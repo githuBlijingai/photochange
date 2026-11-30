@@ -1,4 +1,4 @@
-# 进度总览（2026-11-29 19:20 快照）
+# 进度总览（2026-11-29 19:45 快照）
 
 > 这是某一时刻的**完整快照**，用于快速回答"走到哪了、还剩什么"。
 > 逐阶段的验收证据以 `../PROGRESS.md` 为准；设计细节在各阶段文档。本文件只在
@@ -13,9 +13,9 @@
 | 计划书 | `/home/lijinghai/DS Bot/whiten/PLAN.md`（v5.2，17 个阶段） |
 | 进度表 | `/home/lijinghai/DS Bot/whiten/PROGRESS.md` |
 | 开发记录 | `/home/lijinghai/DS Bot/whiten/docs/`（本目录） |
-| 决策记录 | `/home/lijinghai/DS Bot/whiten/docs/decisions.md`（D-001 ~ D-035） |
+| 决策记录 | `/home/lijinghai/DS Bot/whiten/docs/decisions.md`（D-001 ~ D-038） |
 | Rust 后端 | `backend/src/`：`api.rs`（HTTP）、`session.rs`（会话/undo）、`guard.rs`（白名单/配额）、`worker/`（子进程协议）、`memory/`（记忆层） |
-| Python worker | `worker/whiten_worker/`：`__main__.py`（JSONL 主循环）、`ops.py`、`whiten.py`、`teeth.py`、`landmarks.py`、`parse.py`、`qa.py`、`identity.py`、`restore.py`、`qc.py`、`gate.py`、`models/` |
+| Python worker | `worker/whiten_worker/`：`__main__.py`（JSONL 主循环）、`ops.py`、`whiten.py`、`teeth.py`、`landmarks.py`、`parse.py`、`qa.py`、`identity.py`、`restore.py`、`view.py`、`qc.py`、`gate.py`、`models/` |
 | 模型权重 | `models/`（813MB，含 104MB MUSIQ、271MB GPEN；`models/hf/` Swin2SR 93MB） |
 | Python 环境 | `/home/lijinghai/DS Bot/whiten/.venv/`（1.5GB，Python 3.12.3） |
 | 样例图 | `samples/`（人脸、暖光、微笑 CC0、超分输入等） |
@@ -30,9 +30,9 @@ export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 ```
 
-## 2. 已完成：13 个编号阶段（1–12 + 17 记忆层）+ 加固轮
+## 2. 已完成：14 个编号阶段（1–13 + 17 记忆层）+ 加固轮
 
-> 进度口径按 PLAN 编号：已完成 13 个；加固轮不计入编号（是一轮额外排查）。下一个编号阶段是 13。
+> 进度口径按 PLAN 编号：已完成 14 个；加固轮不计入编号（是一轮额外排查）。下一个编号阶段是 14。
 
 | 阶段 | 做了什么 | 关键产出 |
 |---|---|---|
@@ -48,19 +48,19 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 | 10 | 质量评估 + 姿态进 gate | MUSIQ（vendor 纯 torch 实现）+ 手工分兜底；`/analyze` 用 FaceMesh 算 yaw/roll/eye_open 交给 gate | MUSIQ 68.76 vs 模糊 18.57、1.4s/张；缺权重时降级手工分（89.1 vs 54.7）并写原因；face_test 33.9°→warn、正脸 -0.6°→pass；Python 133 项、Rust 78+18 |
 | 11 | 身份一致性 | ArcFace `w600k_mbf` 13MB ONNX（onnxruntime CPU）+ Umeyama 5 点对齐；`/identity` 与侧脸/遮挡降级 | 同人同机位 0.9672、同人跨姿势 0.7248、不同人 ≤0.106；侧脸 yaw 45.5°→degraded、遮脸→no_face；`/pool` arcface hot+pinned+13MB；Python 145 项、Rust 78+19 |
 | 12 | 人脸修复 | GPEN 512（271MB 不入库、vendor 纯 torch、用完即 release）；`POST /restore` 预检 identity + gate，复检不过自动回退 | 默认 strength 0.8：identity 0.9619、roi 0、pointer 1、`restores_used 1`、第二次 429；off→403、无脸/gate reject→422、reason 空→400；身份回退 pointer 0、产物空；Python 150 项、Rust 78+24 |
+| 13 | API 收口 + CLI + undo | `/export`（identity 硬闸门、QC fail 409/force）、`/preview`、`/crop`；`rt` 17 个子命令真实调用、`.rt-context.json`、退出码 0/1/2 | preview 18ms、crop 362×512/44ms；undo 2→1→0 每步可导出、再 undo 409；服务不可达 exit 2、404 exit 1；`/ground` 仍 501；Rust 80+27、Python 150 |
 | 17 | 记忆层（提前做） | 三层记忆、pHash 指纹、n<3 经验只展示不推荐、原子写、库内无图 |
 | 加固轮 | 阶段 5 后按错误类型二轮排查 | 修 6 个静默错误：多脸取错对象、断连产物悬空、同会话并发交错、undo 后 mask 残留、tile 网格未落盘、尺寸变化仍逐像素比 |
 
 当前测试基线：
 
-- Rust：`78` 单测 + `24` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
+- Rust：`80` 单测（lib 78 + rt 2）+ `27` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
 - Python：`150` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
 
-## 3. 剩余：4 个编号阶段（13–16）
+## 3. 剩余：3 个编号阶段（14–16）
 
 | 阶段 | 要做什么 | 怎么算完成 |
 |---|---|---|
-| 13 | **HTTP API 收口 + rt CLI + undo**：补齐剩余端点、CLI 真实调用、连续 undo 到任一历史产物 | 端点全通；退出码与提示正确；undo 可连续回退 |
 | 14 | **终端向导**：删 `.env` 重跑能完整引导，错误 Key 可重试，Key 不进日志/`.pi`/命令行 | 引导闭环；Key 不泄漏 |
 | 15 | **Pi 接入 + 裁片自检闭环**：`rt` 在 Pi 的 bash 可调用，`/skill:portrait-retouch` 按流程走，VLM 只收到 crop | 流程按 8.1 执行；配额生效 |
 | 16 | **端到端 + 阈值标定**：低/中/高像素三张样例跑通，用样例回标 6.3 阈值写进 `qc.py` 与 SKILL.md，记录真实耗时 | 三档样例通过；阈值落定；耗时有数 |
@@ -70,7 +70,8 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 1. **记忆层还差两件**：`face_hash` 已实现（`identity.face_hash`）但还没接进 `memory/fingerprints.json`；`attempts.jsonl` 未做；`POST /memory/record` 目前需显式调用（阶段 12 接自动记录）。
 2. **断连不退配额**：客户端中途断开时 `PendingArtifact` 回滚产物但不退额度（Drop 里不知道算子）。用户已同意先不管。
 3. **牙齿/眼白阈值是经验值**：等阶段 16 用样例回标。
-4. **Windows 未实机验证**：目前只在 Linux 跑通；待验证项是 `.venv/Scripts/python.exe` 路径、torch 安装源、icacls 与长路径（阶段 13/14 适配）。
+4. **Windows 未实机验证**：目前只在 Linux 跑通；待验证项是 `.venv/Scripts/python.exe` 路径、torch 安装源、icacls 与长路径（阶段 14 适配）。
+6. **`/ground` 仍 501**：GroundingDINO 690MB + SlimSAM 300MB，本机 3GB 内存跑不动（D-038）；队列优先级带/去重键也未做。
 5. **人脸检测仍是 YuNet**：阶段 10 换 RetinaFace（计划），FaceMesh 关键点已在阶段 7 提前接入。
 
 ## 5. 怎么继续
@@ -88,4 +89,4 @@ cd "/home/lijinghai/DS Bot/whiten" && WHITEN_ROOT="$PWD" WHITEN_PORT=18780 WHITE
   RUST_LOG=warn cargo run --quiet --bin whiten-server
 ```
 
-下一个动作：**阶段 13（HTTP API 收口 + rt CLI + undo）**。
+下一个动作：**阶段 14（终端向导）**。

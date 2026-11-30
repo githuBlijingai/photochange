@@ -109,13 +109,13 @@ pub fn router(state: AppState) -> Router {
         .route("/op", post(apply_op))
         .route("/restore", post(restore_face))
         .route("/oneclick", post(oneclick))
-        .route("/export", post(pending))
+        .route("/export", post(export_current))
         .route("/diff", post(diff_two))
         .route("/identity", post(identity_pair))
         .route("/metrics/{id}", get(metrics))
-        .route("/preview/{id}", get(pending))
+        .route("/preview/{id}", get(preview_current))
         .route("/qc/{id}", get(session_qc))
-        .route("/crop/{id}", get(pending))
+        .route("/crop/{id}", get(crop_current))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -1705,6 +1705,252 @@ async fn metrics(
 }
 
 /// 计划内但尚未实现：明确 501，而不是 404。
+#[derive(Debug, Deserialize)]
+struct PreviewQuery {
+    #[serde(default)]
+    max_side: Option<u32>,
+}
+
+/// 整图预览（长边 1024 的 JPEG）。检查类，不产生产物。
+async fn preview_current(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<PreviewQuery>,
+) -> AppResult<Json<Value>> {
+    let worker = state
+        .qc_worker()
+        .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法生成预览", None))?
+        .clone();
+    let session = state.sessions.get(&id)?;
+    let max_side = query.max_side.unwrap_or(1024).clamp(64, 4096);
+    let (image, crops, seq) = {
+        let mut guard = session.lock().expect("session mutex poisoned");
+        guard.quota.spend_check()?;
+        (guard.current_path(), guard.crops_dir(), guard.pointer)
+    };
+    let output = crops.join(format!("preview_{seq:02}_{max_side}.jpg"));
+    let result = worker
+        .request(
+            "preview",
+            json!({
+                "input": image.display().to_string(),
+                "output": output.display().to_string(),
+                "max_side": max_side,
+            }),
+        )
+        .await?;
+    Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+struct CropQuery {
+    /// 第几张脸（按面积从大到小）。默认 0 = 主角。
+    #[serde(default)]
+    face: Option<usize>,
+    /// 长边目标像素；0 = 保持原始像素（真正的 100% 裁片）
+    #[serde(default)]
+    size: Option<u32>,
+    #[serde(default)]
+    margin: Option<f64>,
+}
+
+/// 100% 局部裁片：VLM 自检只看这个，不看整图缩放。
+async fn crop_current(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<CropQuery>,
+) -> AppResult<Json<Value>> {
+    let worker = state
+        .qc_worker()
+        .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法生成裁片", None))?
+        .clone();
+    let session = state.sessions.get(&id)?;
+    let index = query.face.unwrap_or(0);
+    let size = query.size.unwrap_or(512).min(4096);
+    let margin = query.margin.unwrap_or(0.35).clamp(0.0, 1.5);
+    let (image, crops, seq, faces) = {
+        let guard = session.lock().expect("session mutex poisoned");
+        (
+            guard.current_path(),
+            guard.crops_dir(),
+            guard.pointer,
+            guard.faces_data.clone(),
+        )
+    };
+    let faces = faces
+        .and_then(|v| v.as_array().cloned())
+        .ok_or_else(|| {
+            AppError::worker(
+                "no_face",
+                "会话里还没有人脸框，无法裁片",
+                Some("先 POST /analyze 检测人脸".into()),
+            )
+        })?;
+    let face = faces.get(index).ok_or_else(|| {
+        AppError::bad_request_hint(
+            format!("face={index} 超出范围（本图检测到 {} 张脸）", faces.len()),
+            "face 从 0 开始，0 是面积最大的那张",
+        )
+    })?;
+    let bbox = face
+        .get("bbox")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AppError::bad_request("人脸框缺少 bbox"))?;
+    // 参数校验通过才扣检查额度：写错 face 不该消耗 60 次里的 1 次。
+    {
+        let mut guard = session.lock().expect("session mutex poisoned");
+        guard.quota.spend_check()?;
+    }
+
+    let output = crops.join(format!("face{index}_{seq:02}_{size}.png"));
+    let result = worker
+        .request(
+            "crop",
+            json!({
+                "input": image.display().to_string(),
+                "output": output.display().to_string(),
+                "box": bbox,
+                "margin": margin,
+                "size": size,
+            }),
+        )
+        .await?;
+    Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportReq {
+    image_id: String,
+    /// QC 有 fail 时仍然导出（identity 不过不能靠它绕过）
+    #[serde(default)]
+    force: bool,
+}
+
+/// 导出当前产物到 `renders/`。
+///
+/// 硬规则（PLAN 8.4）：identity 必须过；QC 有 fail 时要求 `force=true`。
+/// 导出不改会话、不动指针，也不占变更配额。
+async fn export_current(
+    State(state): State<AppState>,
+    Json(req): Json<ExportReq>,
+) -> AppResult<Json<Value>> {
+    let worker = state.worker.as_ref().ok_or_else(|| {
+        AppError::worker("worker_unavailable", "worker 未就绪，无法校验身份", None)
+    })?.clone();
+    let session = state.sessions.get(&req.image_id)?;
+
+    let (current, original, pointer, faces, kind, stored_qc) = {
+        let guard = session.lock().expect("session mutex poisoned");
+        (
+            guard.current_path(),
+            guard.original.clone(),
+            guard.pointer,
+            guard.faces,
+            guard
+                .current_artifact()
+                .map(|a| a.kind.clone())
+                .unwrap_or_else(|| "original".to_string()),
+            guard
+                .current_artifact()
+                .and_then(|a| a.qc.clone())
+                .or_else(|| guard.last_qc.clone()),
+        )
+    };
+
+    // 身份：有人脸就必须能证明"还是同一个人"。degraded 也算不过。
+    let identity = if faces > 0 {
+        Some(
+            worker
+                .request(
+                    "identity",
+                    json!({
+                        "a": original.display().to_string(),
+                        "b": current.display().to_string(),
+                    }),
+                )
+                .await?,
+        )
+    } else {
+        None
+    };
+    if let Some(id) = &identity {
+        let aligned = id.get("aligned").and_then(Value::as_bool) == Some(true);
+        let passed = id.get("pass").and_then(Value::as_bool) == Some(true);
+        if !aligned || !passed {
+            let cosine = id
+                .get("cosine")
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "null".into());
+            return Err(AppError::worker(
+                "identity_failed",
+                format!("当前产物没有通过身份复核（cosine={cosine}），不能导出"),
+                Some("回退到身份一致的版本，或先处理侧脸/遮挡".into()),
+            ));
+        }
+    }
+
+    // QC：优先用产物自己的结论；没有就现跑一次（不传参照，避免尺寸/ROI 误报）。
+    let qc = match stored_qc {
+        Some(qc) => Some(qc),
+        None => {
+            let qc_worker = state.qc_worker().cloned().unwrap_or_else(|| worker.clone());
+            auto_qc_with_boundaries(
+                &qc_worker,
+                &current,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+        }
+    };
+    if !req.force {
+        if let Some(qc) = &qc {
+            if qc.get("pass").and_then(Value::as_bool) == Some(false) {
+                let failed: Vec<String> = qc
+                    .get("checks")
+                    .and_then(Value::as_array)
+                    .map(|checks| {
+                        checks
+                            .iter()
+                            .filter(|c| c.get("status").and_then(Value::as_str) == Some("fail"))
+                            .filter_map(|c| c.get("name").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return Err(AppError::worker(
+                    "qc_failed",
+                    format!("QC 未通过：{}", failed.join("、")),
+                    Some("确认要导出就带 force=true；否则先按 suggest 修正".into()),
+                ));
+            }
+        }
+    }
+
+    let short_id = session.lock().expect("session mutex poisoned").id.to_string();
+    let short_id = &short_id[..8.min(short_id.len())];
+    let target = state
+        .config
+        .renders_dir
+        .join(format!("{short_id}_{pointer:02}_{kind}.png"));
+    std::fs::create_dir_all(&state.config.renders_dir)?;
+    std::fs::copy(&current, &target)?;
+    let (width, height) = session.lock().expect("session mutex poisoned").current_dims();
+    tracing::info!(path = %target.display(), pointer, forced = req.force, "导出产物");
+    Ok(Json(json!({
+        "path": target.display().to_string(),
+        "pointer": pointer,
+        "kind": kind,
+        "width": width,
+        "height": height,
+        "identity": identity,
+        "qc": qc,
+        "forced": req.force,
+    })))
+}
+
 async fn pending() -> AppResult<Json<Value>> {
     Err(AppError::unimplemented(
         "该端点属于后续阶段，尚未实现（见 PLAN 第 10 节）",

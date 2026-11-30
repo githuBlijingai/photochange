@@ -21,11 +21,23 @@
 | 10 | 质量评估 + pose 进 gate | ✅ | **MUSIQ 可用**（vendor 的纯 PyTorch 实现，权重 104MB 不入库）：face_test **68.76** vs 高斯模糊 **18.57**、smile **74.32**，加载 1.6s、单张 1.4s；权重缺失时 `/metrics` 降级手工分（89.1 vs 54.7）并写原因、`score_source` 标明来源；`/analyze` 用 FaceMesh 算 yaw/roll/eye_open 交给 gate（face_test 33.9°→warn、smile 眯眼 0.238→warn、retouch_example_1 -0.6°→pass），`landmarks.points=478`；检查类端点只占 checks；Python 133 项、Rust 78 单测 + 18 集成全过、0 warning；细节见 docs/13 |
 | 11 | 身份一致性 | ✅ | ArcFace `w600k_mbf` 13MB ONNX（onnxruntime CPU，94–128ms/对）：同人同机位 **0.9672**、同人跨姿势 **0.7248**（167MB 的 r50 也只有 0.767），不同人 0.106/0.102/0.028 全部 <0.5；`POST /identity` 真服务通过；`aligned:false` 覆盖 `no_face`/`pose`/`pose_unavailable`（合成侧脸 yaw 45.5°→degraded、黑块遮脸→no_face、cosine 为 null），不假通过；`/pool` 实测 arcface `hot + pinned + 13MB`；Python 145 项（+12）、Rust 78 单测 + 19 集成（1 ignored）全过、0 warning；细节见 docs/14 |
 | 12 | 人脸修复（agent 决定） | ✅ | GPEN 512（`pytorch_model.pt` 271MB 不入库，vendor 纯 torch，71M 参数）：加载 3.6–14s、单张 **6–12s**、峰值 RSS 1496MB、用完即 release；`POST /restore` 按 policy→reason→gate→identity 预检→配额→生成→identity 复检+QC 顺序执行；`off` → 403 `restore_disabled`，无脸/gate reject → 422 且 0 配额，reason 空 → 400；成功（face_test，默认 strength 0.8）identity **0.9619**、`roi_outside_identical=0`、`pointer 1`、`restores_used 1`、第二次 429；身份回退实测（阈值抬到 0.99）`applied:false`、pointer 0、产物为空、配额仍 1；Python 150 项（+5）、Rust 78 单测 + 24 集成（1 ignored）全过、0 warning；细节见 docs/15 |
-| 13 | HTTP API + rt CLI + undo | ⬜ | |
+| 13 | HTTP API + rt CLI + undo | ✅ | 补齐 `/export`（identity 硬闸门、QC fail→409、`force` 只跳 QC、落在 renders/）、`/preview`（1024 JPEG，18ms）、`/crop`（100% 裁片 362×512、scale 1.4587、44ms）；`rt` 17 个子命令全部真实调用，`.rt-context.json` 记住会话，退出码 0/1/2（undo 到底 409→1、服务不可达→2、404→1）；undo→export 链路 pointer 2→1→0 每步可导出、再 undo 409；Python 150 项、Rust 80 单测 + 27 集成（1 ignored）全过、0 warning；`/ground` 仍 501（本机 3GB 内存跑不动 1GB 模型，D-038）；细节见 docs/16 |
 | 14 | 终端向导 | ⬜ | |
 | 15 | Pi 接入 + 裁片自检闭环 | ⬜ | |
 | 16 | 端到端 + 阈值标定 | ⬜ | |
 | 17 | **记忆层** | ✅ | `cargo test` 63 单测 + 6 集成全过；Python 17 项全过；冒烟：冷启动 `available=false`、同标签记录 3 次后 `advisory_only=false`、同图二次进入命中指纹+经验、`/memory/stats` 与 `rollback` 正确、`memory/` 里 grep 不到 base64 与 sessions 路径；细节见 [docs/03-memory.md](docs/03-memory.md) |
+
+## 阶段 13 交付物（API 收口 + CLI + undo）
+
+```
+worker/whiten_worker/view.py        preview（长边 1024）与 crop（100% 局部裁片）
+worker/whiten_worker/__main__.py    preview / crop 方法
+backend/src/api.rs                  POST /export、GET /preview/{id}、GET /crop/{id}
+backend/src/bin/rt.rs               17 个子命令、.rt-context.json、退出码 0/1/2
+backend/src/error.rs                qc_failed→409、identity_failed→422
+backend/tests/http_endpoints.rs     3 项（preview/crop、export、undo+export）
+docs/16-api-cli.md
+```
 
 ## 阶段 12 交付物（人脸修复）
 

@@ -27,8 +27,6 @@ from .protocol import WorkerError
 PENDING_METHODS = {
     "ground",
     "oneclick",
-    "preview",
-    "crop",
 }
 
 Handler = Callable[["Runtime", dict[str, Any], str], dict[str, Any]]
@@ -553,6 +551,45 @@ class Runtime:
             except WorkerError:
                 pass
 
+    def preview(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
+        """整图缩到长边 max_side 的 JPEG；不产生产物、不动指针。"""
+        from . import view
+
+        input_path = self._abs_path(params, "preview")
+        output = str(params.get("output") or "")
+        if not output:
+            raise WorkerError("bad_request", "preview 缺少 output 参数")
+        try:
+            return view.preview(input_path, output, int(params.get("max_side", 1024)))
+        except WorkerError:
+            raise
+        except Exception as exc:
+            raise WorkerError("view_failed", f"生成预览失败：{exc}") from exc
+
+    def crop(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
+        """按人脸框裁 100% 局部图（可放大到 size）；VLM 自检用。"""
+        from . import view
+
+        input_path = self._abs_path(params, "crop")
+        output = str(params.get("output") or "")
+        box = params.get("box")
+        if not output:
+            raise WorkerError("bad_request", "crop 缺少 output 参数")
+        if not isinstance(box, list) or len(box) < 4:
+            raise WorkerError("bad_request", "crop 需要 box=[x,y,w,h]")
+        try:
+            return view.crop(
+                input_path,
+                output,
+                [float(v) for v in box[:4]],
+                margin=float(params.get("margin", 0.35)),
+                size=int(params.get("size", 512)),
+            )
+        except WorkerError:
+            raise
+        except Exception as exc:
+            raise WorkerError("view_failed", f"生成裁片失败：{exc}") from exc
+
     def _abs_path(self, params: dict[str, Any], method: str) -> str:
         raw = str(params.get("input") or "")
         if not raw:
@@ -603,6 +640,8 @@ HANDLERS: dict[str, Handler] = {
     "diff": Runtime.diff,
     "identity": Runtime.identity,
     "restore": Runtime.restore,
+    "preview": Runtime.preview,
+    "crop": Runtime.crop,
     "fingerprint": Runtime.fingerprint,
     "_selftest_dirty": Runtime.selftest_dirty,
     "_selftest_sleep": Runtime.selftest_sleep,

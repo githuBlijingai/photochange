@@ -12,8 +12,8 @@
 
 ## 当前进度（2026-11-29）
 
-按 PLAN 编号已完成 **13 个阶段**（1–12 + 17 记忆层），另做了一轮不在编号里的加固轮。
-下一个编号阶段是 **阶段 13（HTTP API 收口 + rt CLI + undo）**。
+按 PLAN 编号已完成 **14 个阶段**（1–13 + 17 记忆层），另做了一轮不在编号里的加固轮。
+下一个编号阶段是 **阶段 14（终端向导）**。
 
 | 已完成 | 内容 |
 |---|---|
@@ -29,12 +29,13 @@
 | 10 | 质量评估（MUSIQ + 手工分兜底）+ 姿态接进门禁 |
 | 11 | 身份一致性（ArcFace 13MB，侧脸/遮挡不假通过） |
 | 12 | 人脸修复（GPEN，agent 决定；identity 不过自动回退） |
+| 13 | API 收口 + `rt` CLI（17 个子命令、退出码 0/1/2）+ 连续 undo/export |
 | 17 | 记忆层（三层记忆、pHash 指纹、n<3 只展示不推荐） |
 | 加固轮 | 修 6 个静默错误（多脸取错对象、断连产物悬空、并发交错等） |
 
-待做 **4 个**：13 API 收口+rt CLI+undo → 14 终端向导 → 15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
+待做 **3 个**：14 终端向导 → 15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `78` 单测 + `24` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `150` 项。
+测试基线：Rust `80` 单测（lib 78 + rt 2）+ `27` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `150` 项。
 
 ## 目录结构
 
@@ -66,7 +67,7 @@ export RUSTUP_HOME="/home/lijinghai/DS Bot/.rustup"
 export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
-cargo test                                     # 78 单测 + 24 集成
+cargo test                                     # 80 单测 + 27 集成
 cd worker && ../.venv/bin/python -m unittest discover -s tests -t .
 
 # 起服务
@@ -103,7 +104,7 @@ Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-pyth
 
 ## 协作
 
-- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-035，只追加不改写）。
+- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-038，只追加不改写）。
 - 每完成一个阶段：更新 `PROGRESS.md`（写具体命令与结果，不写"已验证"）、在对应 `docs/NN-*.md` 记决策与坑、
   有新拍板就追加 `decisions.md`。
 - 文档用中文，代码注释跟随现有风格。

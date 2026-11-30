@@ -165,6 +165,8 @@ fn worker_status(code: &str) -> StatusCode {
         | "landmark_failed" | "gate_failed" | "gate_rejected" | "identity_unavailable"
         | "identity_drift" => StatusCode::UNPROCESSABLE_ENTITY,
         "not_implemented" => StatusCode::NOT_IMPLEMENTED,
+        "qc_failed" => StatusCode::CONFLICT,
+        "identity_failed" => StatusCode::UNPROCESSABLE_ENTITY,
         "not_initialized" | "worker_closed" | "worker_timeout" | "budget_exhausted"
         | "resident_limit" | "load_failed" | "pool_reentry" | "model_unavailable" => {
             StatusCode::SERVICE_UNAVAILABLE
