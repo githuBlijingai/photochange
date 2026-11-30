@@ -3,6 +3,7 @@ name: windows-x64
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "backend/**"
       - "worker/**"
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -87,10 +88,32 @@ jobs:
 
           Compress-Archive -Path "$dist/*" -DestinationPath whiten-windows-x64.zip -CompressionLevel Fastest
 
-      - name: Upload artifact
+      - name: Package installer
+        shell: pwsh
+        run: |
+          Copy-Item target/release/whiten-installer.exe whiten-installer.exe
+
+      - name: Upload bundle artifact
         uses: actions/upload-artifact@v4
         with:
           name: whiten-windows-x64
           path: whiten-windows-x64.zip
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whiten-installer
+          path: whiten-installer.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            whiten-installer.exe
+            whiten-windows-x64.zip
+          fail_on_unmatched_files: true

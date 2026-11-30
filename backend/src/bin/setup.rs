@@ -4,6 +4,7 @@
 //! 关键约束：API Key 只从隐藏输入读、不打印、不进命令行；写 `.env` 后收紧权限。
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::fs::OpenOptions;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use ureq::AgentBuilder;
+use whiten_backend::download;
 use whiten_backend::pi_runtime::{self, NODE_VERSION};
 
 type Res<T> = Result<T, String>;
@@ -20,8 +22,9 @@ type Res<T> = Result<T, String>;
 #[derive(Parser)]
 #[command(name = "whiten-setup", version, about = "人像精修后端部署向导")]
 struct Cli {
+    /// 不带子命令时等同 `launch`（开始菜单入口直接双击）
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -121,8 +124,33 @@ fn project_root() -> PathBuf {
                 }
             }
         }
+        // 开始菜单里是 whiten-setup.exe 的副本，靠安装目录找 worker。
+        if let Ok(install) = std::env::var("WHITEN_INSTALL_DIR") {
+            let candidate = PathBuf::from(install);
+            if candidate.join("worker").is_dir() {
+                return candidate;
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let candidate = Path::new(&local).join("whiten");
+            if candidate.join("worker").is_dir() {
+                return candidate;
+            }
+        }
     }
     root
+}
+
+/// 运行时 Python：优先 `.venv`，其次项目内 embeddable Python（Windows）。
+fn runtime_python(root: &Path) -> Option<PathBuf> {
+    venv_python(root).or_else(|| {
+        let candidate = if cfg!(windows) {
+            root.join(".python").join("python.exe")
+        } else {
+            root.join(".python").join("bin").join("python3")
+        };
+        candidate.is_file().then_some(candidate)
+    })
 }
 
 fn write_prompt(text: &str) {
@@ -651,15 +679,21 @@ fn cmd_check(root: &Path) -> Res<()> {
     println!("检查项目：{}", root.display());
     let mut failures = 0;
 
-    let python = venv_python(root)
+    let python = runtime_python(root)
         .and_then(|p| version_of(&p.display().to_string()))
         .or_else(|| system_python().map(|(_, v)| v));
     match &python {
         Some(version) if version.contains("3.12") => println!("  ✅ {version}"),
+        Some(version) if cfg!(windows) => {
+            println!("  ⚠️ {version}（不是 3.12；没建 .venv 时首次启动会用项目内 Python）");
+        }
         Some(version) => {
             println!("  ❌ {version}（需要 3.12）");
             println!("     安装：https://www.python.org/downloads/ 或 whiten-setup deps");
             failures += 1;
+        }
+        None if cfg!(windows) => {
+            println!("  ⚠️ 没有 Python 3.12（首次启动会下载项目内 Python，约 12MB）");
         }
         None => {
             println!("  ❌ 找不到 Python 3.12");
@@ -752,39 +786,46 @@ fn cmd_deps(root: &Path) -> Res<()> {
         return Err(format!("找不到 {}", requirements.display()));
     }
     let has_uv = version_of("uv").is_some();
-    let python = venv_python(root);
+    let mut python = runtime_python(root);
 
     if python.is_none() {
         println!("创建 .venv……");
+        let mut created = false;
         if has_uv {
             let mut command = Command::new("uv");
             command
                 .current_dir(root)
                 .env("UV_CACHE_DIR", root.join(".uv-cache"))
                 .args(["venv", ".venv", "--python", "3.12"]);
-            run_command(command).or_else(|_| {
+            created = run_command(command).is_ok();
+            if !created {
                 println!("uv 失败，回退 python -m venv");
-                let (program, _) = system_python().ok_or_else(|| "找不到 Python".to_string())?;
+            }
+        }
+        if !created {
+            if let Some((program, _)) = system_python() {
                 let mut command = Command::new(program);
                 command.current_dir(root).args(["-m", "venv", ".venv"]);
-                run_command(command)
-            })?;
+                created = run_command(command).is_ok();
+            }
+        }
+        if created {
+            python = runtime_python(root);
         } else {
-            let (program, _) = system_python().ok_or_else(|| "找不到 Python 3.12".to_string())?;
-            let mut command = Command::new(program);
-            command.current_dir(root).args(["-m", "venv", ".venv"]);
-            run_command(command)?;
+            println!("本机没有可用的 Python 3.12，改用项目内 Python。");
+            python = Some(ensure_embedded_python(root)?);
         }
     }
-    let python = venv_python(root).ok_or_else(|| "创建 .venv 后仍找不到 python".to_string())?;
+    let python = python.ok_or_else(|| "准备 Python 运行时后仍找不到 python".to_string())?;
     if let Ok(mirror) = std::env::var("PIP_INDEX_URL") {
         if !mirror.trim().is_empty() {
             println!("使用 pip 镜像：{mirror}");
         }
     }
     println!("安装依赖：{}", requirements.display());
+    let use_uv = has_uv && venv_python(root).is_some();
     let mut installed = false;
-    if has_uv {
+    if use_uv {
         let mut command = Command::new("uv");
         command
             .current_dir(root)
@@ -814,9 +855,120 @@ fn cmd_deps(root: &Path) -> Res<()> {
     Ok(())
 }
 
+const EMBED_PYTHON_VERSION: &str = "3.12.10";
+
+/// 没有系统 Python 3.12 时，下载 Windows embeddable Python 到 `.python/`。
+/// 只写项目目录，不装系统运行时、不改 PATH。
+fn ensure_embedded_python(root: &Path) -> Res<PathBuf> {
+    let dir = root.join(".python");
+    let exe = if cfg!(windows) {
+        dir.join("python.exe")
+    } else {
+        dir.join("bin").join("python3")
+    };
+    if exe.is_file() {
+        return Ok(exe);
+    }
+    if !cfg!(windows) {
+        return Err("没有 Python 3.12；Linux 请先安装 python3.12".into());
+    }
+
+    println!("下载项目内 Python {EMBED_PYTHON_VERSION}（约 12MB）……");
+    let tmp = root.join(".python-bootstrap");
+    if tmp.exists() {
+        fs::remove_dir_all(&tmp).map_err(|e| format!("清理 {} 失败：{e}", tmp.display()))?;
+    }
+    fs::create_dir_all(&tmp).map_err(|e| format!("创建 {} 失败：{e}", tmp.display()))?;
+    let zip_path = tmp.join("python-embed.zip");
+    let url = format!(
+        "https://www.python.org/ftp/python/{EMBED_PYTHON_VERSION}/python-{EMBED_PYTHON_VERSION}-embed-amd64.zip"
+    );
+    download::fetch(&url, &zip_path)?;
+
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| format!("清理 {} 失败：{e}", dir.display()))?;
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("创建 {} 失败：{e}", dir.display()))?;
+    extract_zip_into(&zip_path, &dir)?;
+    enable_embedded_site_packages(&dir)?;
+
+    let get_pip = tmp.join("get-pip.py");
+    println!("安装 pip 到项目内 Python……");
+    download::fetch("https://bootstrap.pypa.io/get-pip.py", &get_pip)?;
+    let status = Command::new(&exe)
+        .arg(&get_pip)
+        .arg("--no-warn-script-location")
+        .status()
+        .map_err(|e| format!("运行项目内 Python 失败：{e}"))?;
+    if !status.success() {
+        return Err(format!("get-pip.py 退出码 {:?}", status.code()));
+    }
+    let _ = fs::remove_dir_all(&tmp);
+    println!("项目内 Python 已就绪：{}", dir.display());
+    Ok(exe)
+}
+
+fn extract_zip_into(archive: &Path, dest: &Path) -> Res<()> {
+    let file = fs::File::open(archive).map_err(|e| format!("打开 {} 失败：{e}", archive.display()))?;
+    let mut zip =
+        zip::ZipArchive::new(file).map_err(|e| format!("读取 {} 失败：{e}", archive.display()))?;
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index).map_err(|e| format!("读取 zip 条目失败：{e}"))?;
+        let mut safe = PathBuf::new();
+        for component in Path::new(entry.name()).components() {
+            match component {
+                std::path::Component::Normal(part) => safe.push(part),
+                _ => {
+                    safe.clear();
+                    break;
+                }
+            }
+        }
+        if safe.as_os_str().is_empty() {
+            continue;
+        }
+        let out = dest.join(safe);
+        if entry.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| format!("创建 {} 失败：{e}", out.display()))?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建 {} 失败：{e}", parent.display()))?;
+        }
+        let mut target =
+            fs::File::create(&out).map_err(|e| format!("创建 {} 失败：{e}", out.display()))?;
+        std::io::copy(&mut entry, &mut target)
+            .map_err(|e| format!("写 {} 失败：{e}", out.display()))?;
+    }
+    Ok(())
+}
+
+/// embeddable Python 默认不加载 site-packages：补 `_pth` 并 `import site`。
+fn enable_embedded_site_packages(dir: &Path) -> Res<()> {
+    let pth = fs::read_dir(dir)
+        .map_err(|e| format!("读 {} 失败：{e}", dir.display()))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|v| v.to_str()) == Some("_pth"))
+        .ok_or_else(|| "embeddable Python 里找不到 ._pth".to_string())?;
+    let text = fs::read_to_string(&pth).map_err(|e| format!("读 {} 失败：{e}", pth.display()))?;
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if !lines.iter().any(|line| line.trim() == "Lib\\site-packages") {
+        lines.push("Lib\\site-packages".into());
+    }
+    if let Some(site) = lines.iter_mut().find(|line| line.trim() == "#import site") {
+        *site = "import site".into();
+    } else if !lines.iter().any(|line| line.trim() == "import site") {
+        lines.push("import site".into());
+    }
+    fs::write(&pth, lines.join("\r\n") + "\r\n")
+        .map_err(|e| format!("写 {} 失败：{e}", pth.display()))?;
+    Ok(())
+}
+
 fn cmd_prefetch(root: &Path, check: bool, include_ground: bool, only: Option<&str>) -> Res<()> {
-    let python = venv_python(root)
-        .ok_or_else(|| "还没有 .venv，先跑 whiten-setup deps".to_string())?;
+    let python = runtime_python(root)
+        .ok_or_else(|| "还没有 Python 运行时，先跑 whiten-setup deps".to_string())?;
     let worker_dir = root.join("worker");
     if !worker_dir.is_dir() {
         return Err(format!("找不到 {}", worker_dir.display()));
@@ -944,8 +1096,8 @@ fn has_model_key(values: &BTreeMap<String, String>) -> bool {
 fn cmd_launch(root: &Path) -> Res<()> {
     // 首次启动流程：缺依赖就装依赖，缺 Key 就在当前终端里交互填。
     // Key 不预先要求，也不走命令行参数——用户在启动过程中自己输入。
-    if venv_python(root).is_none() {
-        println!("首次启动：还没有 .venv，先安装 Python 依赖……");
+    if runtime_python(root).is_none() {
+        println!("首次启动：还没有 Python 运行时，先安装依赖……");
         cmd_deps(root)?;
     }
 
@@ -1063,17 +1215,18 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let root = project_root();
     let result = match cli.cmd {
-        Cmd::Check => cmd_check(&root),
-        Cmd::Deps => cmd_deps(&root),
-        Cmd::Prefetch {
+        None => cmd_launch(&root),
+        Some(Cmd::Check) => cmd_check(&root),
+        Some(Cmd::Deps) => cmd_deps(&root),
+        Some(Cmd::Prefetch {
             check,
             include_ground,
             only,
-        } => cmd_prefetch(&root, check, include_ground, only.as_deref()),
-        Cmd::Pi => cmd_pi(&root),
-        Cmd::Config => cmd_config(&root),
-        Cmd::Launch => cmd_launch(&root),
-        Cmd::All => cmd_all(&root),
+        }) => cmd_prefetch(&root, check, include_ground, only.as_deref()),
+        Some(Cmd::Pi) => cmd_pi(&root),
+        Some(Cmd::Config) => cmd_config(&root),
+        Some(Cmd::Launch) => cmd_launch(&root),
+        Some(Cmd::All) => cmd_all(&root),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1116,6 +1269,18 @@ mod tests {
             assert!(provider.base.starts_with("http"));
         }
         assert_eq!(PROVIDERS[0].key, "deepseek");
+    }
+
+    #[test]
+    fn embedded_python_enables_site_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let pth = dir.path().join("python312._pth");
+        std::fs::write(&pth, "python312.zip\r\n.\r\n#import site\r\n").unwrap();
+        enable_embedded_site_packages(dir.path()).unwrap();
+        let text = std::fs::read_to_string(&pth).unwrap();
+        assert!(text.contains("Lib\\site-packages"));
+        assert!(text.contains("import site"));
+        assert!(!text.contains("#import site"));
     }
 
     #[test]

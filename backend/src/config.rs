@@ -193,6 +193,9 @@ fn resolve_python(root: &Path) -> Option<PathBuf> {
     let candidates = [
         root.join(".venv").join("Scripts").join("python.exe"),
         root.join(".venv").join("bin").join("python"),
+        // 没有系统 Python 时，whiten-setup deps 下载的 embeddable Python。
+        root.join(".python").join("python.exe"),
+        root.join(".python").join("bin").join("python3"),
     ];
     for candidate in candidates {
         if candidate.exists() {

@@ -21,6 +21,10 @@ path = "src/bin/rt.rs"
 name = "whiten-setup"
 path = "src/bin/setup.rs"
 
+[[bin]]
+name = "whiten-installer"
+path = "src/bin/installer.rs"
+
 [dependencies]
 axum.workspace = true
 tokio.workspace = true
@@ -42,6 +46,9 @@ flate2 = "1"
 sha2 = "0.10"
 tar = "0.4"
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
 
 [dev-dependencies]
 tempfile.workspace = true

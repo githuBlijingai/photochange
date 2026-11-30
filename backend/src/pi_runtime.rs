@@ -18,12 +18,12 @@
 
 use std::env;
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use flate2::read::GzDecoder;
+use crate::download::fetch;
 use sha2::{Digest, Sha256};
 
 /// 与 docs/17 的安装记录一致；升级时改这里，旧目录会被整体替换。
@@ -236,12 +236,15 @@ fn install_node(root: &Path) -> Result<(), String> {
     let url = format!("{}/v{NODE_VERSION}/{name}.{ext}", mirror());
     let archive = tmp.join(format!("{name}.{ext}"));
     println!("下载 Node {NODE_VERSION}（{dist}，约 63MB）……");
-    download(&url, &archive)?;
+    fetch(&url, &archive)?;
 
     // 官方 SHASUMS256.txt：镜像也带这份，校验通过才解压。
     let sums = tmp.join("SHASUMS256.txt");
     println!("校验 SHA-256……");
-    download(&format!("{}/v{NODE_VERSION}/SHASUMS256.txt", mirror()), &sums)?;
+    fetch(
+        &format!("{}/v{NODE_VERSION}/SHASUMS256.txt", mirror()),
+        &sums,
+    )?;
     verify_checksum(&archive, &sums, &format!("{name}.{ext}"))?;
 
     println!("解压 Node……");
@@ -325,84 +328,6 @@ fn install_pi(root: &Path) -> Result<(), String> {
             "npm 安装 Pi 失败（退出码 {:?}）；可设 PI_NPM_REGISTRY 换镜像后重试",
             status.code()
         ));
-    }
-    Ok(())
-}
-
-fn download(url: &str, dest: &Path) -> Result<(), String> {
-    match download_ureq(url, dest) {
-        Ok(()) => Ok(()),
-        Err(first) => {
-            // 某些网络对 rustls 的握手不友好（nodejs.org 实测会断），退回系统 curl。
-            eprintln!("内置下载失败（{first}），改用 curl 重试……");
-            download_curl(url, dest).map_err(|second| {
-                format!(
-                    "{first}；curl 也失败：{second}。可设 NODE_MIRROR（如 https://npmmirror.com/mirrors/node）后重试"
-                )
-            })
-        }
-    }
-}
-
-fn download_curl(url: &str, dest: &Path) -> Result<(), String> {
-    let status = Command::new("curl")
-        .args(["-L", "--fail", "--silent", "--show-error", "--output"])
-        .arg(dest)
-        .arg(url)
-        .status()
-        .map_err(|e| format!("找不到 curl：{e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("curl 退出码 {:?}", status.code()))
-    }
-}
-
-fn download_ureq(url: &str, dest: &Path) -> Result<(), String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(30))
-        .timeout_read(Duration::from_secs(120))
-        .build();
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|e| format!("下载失败 {url}：{e}"))?;
-    let total = response
-        .header("Content-Length")
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
-    let mut reader = response.into_reader();
-    let mut file = File::create(dest).map_err(|e| format!("创建 {} 失败：{e}", dest.display()))?;
-    let mut buffer = vec![0u8; 128 * 1024];
-    let mut done = 0u64;
-    let mut next_report = 10u64;
-    loop {
-        let n = reader
-            .read(&mut buffer)
-            .map_err(|e| format!("读取下载流失败：{e}"))?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buffer[..n])
-            .map_err(|e| format!("写 {} 失败：{e}", dest.display()))?;
-        done += n as u64;
-        if total > 0 {
-            let percent = done * 100 / total;
-            if percent >= next_report {
-                println!(
-                    "  {:.1}MB / {:.1}MB（{percent}%）",
-                    done as f64 / 1_048_576.0,
-                    total as f64 / 1_048_576.0
-                );
-                while next_report <= percent {
-                    next_report += 10;
-                }
-            }
-        }
-    }
-    file.flush().map_err(|e| format!("写 {} 失败：{e}", dest.display()))?;
-    if total > 0 && done != total {
-        return Err(format!("下载不完整：{done} / {total} 字节"));
     }
     Ok(())
 }
