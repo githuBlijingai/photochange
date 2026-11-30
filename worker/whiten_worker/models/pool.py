@@ -258,6 +258,25 @@ class Pool:
                     "调大 WHITEN_POOL_MAX_RESIDENT，或 unpin 一个模型",
                 )
 
+    def warmup_plan(self, count: int = 3) -> list[str]:
+        """按当前评分挑出该预热的模型（PLAN 7.2：分数前 3）。
+
+        - 基础分为 0 的懒加载模型（GroundingDINO / SlimSAM / GPEN）不参与预热；
+        - 从未用过的模型也能凭阶段基础分入选，用过的按 7 天频率往前排；
+        - 同分时用 7 天次数、再按名字定序，保证每次启动的选择可复现。
+        """
+        candidates: list[Entry] = []
+        for name, spec in self._specs.items():
+            if spec.base_score <= 0:
+                continue
+            entry = self._entries.get(name)
+            if entry is None:
+                # 没历史记录的模型也要能参与排名：临时造一个冷条目算分，不写进池。
+                entry = Entry(name=name, size_mb=spec.size_mb, state=COLD)
+            candidates.append(entry)
+        candidates.sort(key=lambda e: (-self.score(e), -e.uses_7d, e.name))
+        return [e.name for e in candidates[: max(0, count)]]
+
     def _spec(self, name: str) -> ModelSpec:
         from ..protocol import WorkerError
 

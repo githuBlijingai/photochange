@@ -24,11 +24,12 @@ class WorkerConfig:
     max_resident: int = 6
     ttl_seconds: int = 900
     min_residency_seconds: int = 180
-    warmup: list[str] = field(default_factory=lambda: ["sr_swin2sr", "retouch", "retinaface"])
+    # "auto" = 按评分挑前 3（PLAN 7.2）；也可以写死逗号分隔的模型名。
+    warmup: list[str] = field(default_factory=lambda: ["auto"])
 
     @classmethod
     def from_args(cls, models_dir: str, device: str) -> "WorkerConfig":
-        warmup = ["sr_swin2sr", "retouch", "retinaface"]
+        warmup = ["auto"]
         raw = os.environ.get("WHITEN_WARMUP", "").strip()
         if raw:
             if raw.lower() in ("off", "none", "0", "false"):

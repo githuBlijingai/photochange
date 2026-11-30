@@ -17,7 +17,7 @@
 | 6 | 美白 + 影调/色彩算子 | ✅ | `whiten` 512×512 尺寸不变、mask 外 **0** 像素改动（自动 QC 与 `GET /qc` 双确认）、plaster 0.254、color_shift 1.531、0.18s；眼睛/嘴唇 mask=0；`strength=0` 时 changed_px=0；暖光样例 r/b=2.15 → factor 0.60、applied 0.21 并带警告；Python 97 项（新增 24）、Rust 75 单测 + 8 集成全过、0 warning；`/whiten`、`/op`（brighten/curve/hsl/box/whiten=0）、undo 后 QC 仍带 mask、失败退配额、未开放算子 501 |
 | 7 | 牙齿美白 + 眼白亮眼 | ✅ | FaceMesh 478 点 + 虹膜（4.7MB ONNX，6.7ms/脸）；牙齿 mask 145px/嘴区 25.6%、L +6.35、b -1.08、ROI 外 0；眼白 L +3.25、a/b 漂移 <0.1、ROI 外 0；闭嘴样例 422 `no_teeth` 且 0 产物/0 配额；Python 107 项、Rust 75 单测 + 9 集成全过、0 warning；HTTP 冒烟含 `/pool` facemesh hot、undo 后 mask 保留 |
 | 8 | 定位 + oneclick | ✅ | `/parse`：BiSeNet 19 类 ONNX 53MB、0.223s；`smile_cc0` skin 26.6% / face 21.0% / hair 15.4% / neck 7.3% / lips 0.94%，落点图见 docs/11；`/oneclick` 默认 512→2048 自动超分 + 磨皮 0.7 + 美白 0.35，整条 212.1s、3 步全 pass（seam 1.0、roi 0、plaster 1.559）、`pointer 3`、只扣 1 次变更；`smile_cc0` strength=1.0 停在 whiten（color_shift 9.878、plaster 7.432，给 suggest）且指针留在磨皮、失败产物已删；无人脸 422 且 0 产物/0 配额；Python 119 项、Rust 78 单测 + 14 集成（9 + 5 HTTP）全过、0 warning |
-| 9 | 常驻池 + 队列 | ⬜ | |
+| 9 | 常驻池 + 队列 | ✅ | 预热改按评分挑前 3（`WHITEN_WARMUP=auto`，实测 `sr_swin2sr/retouch/retinaface`）；TTL 巡检任务 60s 一轮、队列忙时跳过，实测 `ttl_unloads 3` 且计数保留（retinaface 9 / retouch 19 / sr 14）；同模型并发只加载一次（`pool_reentry` 闸门 + 测试）；`/pool` 增 `queue_depth`、`fast_worker`、`stale` 兜底；**QC 快通道**：第二个 worker 跑 `/qc`、`/diff`、指纹，模型 worker 被占住 3s 时 `/qc` <2s 返回、实测 0.04s；Python 123 项、Rust 78 单测 + 16 集成全过、0 warning；细节见 docs/12 |
 | 10 | 质量评估 + FaceMesh | ⬜ | |
 | 11 | 身份一致性 | ⬜ | |
 | 12 | 人脸修复（agent 决定） | ⬜ | |

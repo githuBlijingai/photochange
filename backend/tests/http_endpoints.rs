@@ -60,7 +60,7 @@ fn prepare_root() -> Option<(tempfile::TempDir, PathBuf)> {
     Some((dir, samples))
 }
 
-async fn setup() -> Option<(tempfile::TempDir, AppState, Worker)> {
+async fn setup() -> Option<(tempfile::TempDir, AppState)> {
     let (dir, _samples) = prepare_root()?;
     let root = project_root();
     let python = find_python(&root)?;
@@ -76,8 +76,22 @@ async fn setup() -> Option<(tempfile::TempDir, AppState, Worker)> {
     })
     .await
     .expect("worker 应能启动");
-    let state = AppState::new(cfg).expect("状态应能装配").attach_worker(worker.clone());
-    Some((dir, state, worker))
+    // QC 快通道：第二个 worker，不预热模型。阶段 9 之后 QC 都走它。
+    let fast = Worker::start(SpawnConfig {
+        python: find_python(&project_root())?,
+        root: dir.path().to_path_buf(),
+        worker_dir: project_root().join("worker"),
+        models_dir: project_root().join("models"),
+        device: "cpu".to_string(),
+        extra_env: vec![("WHITEN_WARMUP".to_string(), "off".to_string())],
+    })
+    .await
+    .expect("QC 快通道应能启动");
+    let state = AppState::new(cfg)
+        .expect("状态应能装配")
+        .attach_worker(worker)
+        .attach_fast_worker(fast);
+    Some((dir, state))
 }
 
 async fn call(state: &AppState, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -98,6 +112,16 @@ async fn call(state: &AppState, method: &str, uri: &str, body: Value) -> (Status
     (status, value)
 }
 
+/// 两个 worker 都要关，否则测试进程退出前会留下子进程。
+async fn shutdown_all(state: &AppState) {
+    if let Some(fast) = state.fast_worker.clone() {
+        fast.shutdown().await;
+    }
+    if let Some(model) = state.worker.clone() {
+        model.shutdown().await;
+    }
+}
+
 async fn new_session(state: &AppState, name: &str) -> String {
     let (status, body) = call(
         state,
@@ -112,7 +136,7 @@ async fn new_session(state: &AppState, name: &str) -> String {
 
 #[tokio::test]
 async fn parse_returns_part_masks_with_sane_coverage() {
-    let Some((_dir, state, worker)) = setup().await else {
+    let Some((_dir, state)) = setup().await else {
         return;
     };
     let id = new_session(&state, "face_test.jpg").await;
@@ -132,12 +156,12 @@ async fn parse_returns_part_masks_with_sane_coverage() {
     assert!(eyes["coverage"].as_f64().unwrap() < 0.05, "{eyes}");
     assert!(body["labels"]["skin"].as_f64().unwrap() > 0.01);
 
-    worker.shutdown().await;
+    shutdown_all(&state).await;
 }
 
 #[tokio::test]
 async fn parse_rejects_unknown_part() {
-    let Some((_dir, state, worker)) = setup().await else {
+    let Some((_dir, state)) = setup().await else {
         return;
     };
     let id = new_session(&state, "face_test.jpg").await;
@@ -151,12 +175,12 @@ async fn parse_rejects_unknown_part() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], "bad_request");
 
-    worker.shutdown().await;
+    shutdown_all(&state).await;
 }
 
 #[tokio::test]
 async fn oneclick_commits_each_verified_step() {
-    let Some((_dir, state, worker)) = setup().await else {
+    let Some((_dir, state)) = setup().await else {
         return;
     };
     let id = new_session(&state, "face_test.jpg").await;
@@ -200,12 +224,12 @@ async fn oneclick_commits_each_verified_step() {
     assert_eq!(qc_status, StatusCode::OK, "{qc}");
     assert_eq!(qc["pass"], true, "{qc}");
 
-    worker.shutdown().await;
+    shutdown_all(&state).await;
 }
 
 #[tokio::test]
 async fn oneclick_gate_reject_touches_nothing() {
-    let Some((_dir, state, worker)) = setup().await else {
+    let Some((_dir, state)) = setup().await else {
         return;
     };
     let id = new_session(&state, "noface.png").await;
@@ -219,12 +243,12 @@ async fn oneclick_gate_reject_touches_nothing() {
     assert_eq!(session["artifacts"].as_array().unwrap().len(), 0);
     assert_eq!(session["quota"]["changes_used"], 0, "拒绝不该扣变更额度");
 
-    worker.shutdown().await;
+    shutdown_all(&state).await;
 }
 
 #[tokio::test]
 async fn oneclick_stops_at_first_failing_qc_and_keeps_previous_state() {
-    let Some((_dir, state, worker)) = setup().await else {
+    let Some((_dir, state)) = setup().await else {
         return;
     };
     let id = new_session(&state, "smile.png").await;
@@ -267,5 +291,54 @@ async fn oneclick_stops_at_first_failing_qc_and_keeps_previous_state() {
         .collect();
     assert_eq!(names, vec!["01_retouch.png".to_string()], "{names:?}");
 
-    worker.shutdown().await;
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn qc_fast_path_is_not_blocked_by_the_model_queue() {
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+
+    // 占住模型 worker 3 秒；这段时间里 /qc 必须还能立刻返回。
+    let model = state.worker.clone().expect("应有模型 worker");
+    let sleeper = tokio::spawn(async move {
+        model
+            .request("_selftest_sleep", json!({ "ms": 3000 }))
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+
+    let (_, pool) = call(&state, "GET", "/pool", json!({})).await;
+    assert!(
+        pool["queue_depth"].as_u64().unwrap_or(0) >= 1,
+        "队列深度应如实反映被占住的请求：{pool}"
+    );
+    assert_eq!(pool["fast_worker"], "ready", "{pool}");
+
+    let started = std::time::Instant::now();
+    let (status, body) = call(&state, "GET", &format!("/qc/{id}"), json!({})).await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "QC 被模型队列堵住了：{elapsed:?}（快通道没生效）"
+    );
+
+    let _ = sleeper.await;
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn pool_reports_queue_depth_and_fast_worker() {
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let (status, pool) = call(&state, "GET", "/pool", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{pool}");
+    assert_eq!(pool["queue_depth"], 0);
+    assert_eq!(pool["fast_worker"], "ready");
+    assert!(pool["stats"]["loads"].is_number(), "{pool}");
+    shutdown_all(&state).await;
 }

@@ -233,6 +233,59 @@ class PoolTest(unittest.TestCase):
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(saved["a"]["uses_7d"], 8)
 
+    def test_warmup_plan_is_score_ranked(self) -> None:
+        pool, _ = make_pool(
+            specs(
+                ("sr", 180, 1.0),
+                ("retouch", 200, 1.0),
+                ("face", 60, 0.6),
+                ("dino", 690, 0.0),
+                ("gpen", 1070, 0.0),
+            )
+        )
+        plan = pool.warmup_plan(3)
+        self.assertEqual(set(plan), {"sr", "retouch", "face"})
+        self.assertNotIn("dino", plan, "懒加载模型不参与预热")
+        self.assertNotIn("gpen", plan)
+
+    def test_warmup_plan_follows_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "usage.json"
+            # face 被用了 20 次：7 天频率项拉满，应排到最前
+            path.write_text(json.dumps({"face": {"uses_7d": 20, "uses": 40}}), encoding="utf-8")
+            pool, _ = make_pool(
+                specs(("sr", 180, 1.0), ("retouch", 200, 1.0), ("face", 60, 0.6)),
+                usage_path=path,
+            )
+            self.assertEqual(pool.warmup_plan(1), ["face"])
+
+    def test_warmup_plan_respects_count_and_empty(self) -> None:
+        pool, _ = make_pool(specs(("dino", 690, 0.0)))
+        self.assertEqual(pool.warmup_plan(3), [], "没有可预热的模型时返回空")
+        pool2, _ = make_pool(specs(*[(f"m{i}", 10, 1.0) for i in range(5)]))
+        self.assertEqual(len(pool2.warmup_plan(2)), 2)
+
+    def test_single_flight_reentry_is_detected(self) -> None:
+        holder: dict = {}
+
+        def loader(spec):
+            # 模拟同一模型并发加载：加载过程中再次 ensure 必须被挡住（single-flight）
+            try:
+                holder["pool"].ensure(spec.name)
+            except WorkerError as exc:
+                holder["code"] = exc.code
+            return {"name": spec.name}
+
+        pool = Pool(
+            specs={"a": ModelSpec("a", 100, 1.0)},
+            loader=loader,
+            clock=FakeClock(),
+        )
+        holder["pool"] = pool
+        self.assertEqual(pool.ensure("a").state, HOT)
+        self.assertEqual(holder["code"], "pool_reentry", "同模型并发加载必须只触发一次")
+        self.assertTrue(pool.is_hot("a"))
+
     def test_status_shape(self) -> None:
         pool, _ = make_pool(specs(("a", 100, 1.0), ("b", 50, 0.0)))
         pool.ensure("a")

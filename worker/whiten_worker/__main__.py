@@ -83,7 +83,12 @@ class Runtime:
 
         warmup: list[str] = []
         errors: list[str] = []
-        for name in self.config.warmup:
+        # "auto"：按评分挑前 3，而不是写死名单（PLAN 7.2）。用量记录会让选择随使用变化。
+        planned = self.config.warmup
+        if not planned or "auto" in [n.lower() for n in planned]:
+            planned = self.pool.warmup_plan(3)
+            protocol.log(f"预热名单按评分选出：{planned}")
+        for name in planned:
             if name not in registry.MODEL_SPECS:
                 continue
             try:

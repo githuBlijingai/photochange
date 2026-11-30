@@ -1,6 +1,9 @@
 //! whiten-server：仅监听本机的 HTTP 服务。
 
+use std::time::Duration;
+
 use anyhow::Context;
+use serde_json::json;
 use tracing_subscriber::EnvFilter;
 
 use whiten_backend::api::AppState;
@@ -29,20 +32,68 @@ async fn main() -> anyhow::Result<()> {
     let mut state = AppState::new(config.clone()).context("初始化状态失败")?;
 
     // worker 起不来不影响服务本身：/health 会如实报 degraded，模型能力缺席。
+    let mut shutdown_workers: Vec<Worker> = Vec::new();
     if let Some(spawn) = SpawnConfig::from_config(&config) {
-        match Worker::start(spawn).await {
+        match Worker::start(spawn.clone()).await {
             Ok(worker) => {
                 state = state.attach_worker(worker.clone());
+                shutdown_workers.push(worker.clone());
                 let status = worker.status();
-                tracing::info!(?status.state, device = ?status.device, "worker 已就绪");
+                tracing::info!(?status.state, device = ?status.device, "模型 worker 已就绪");
             }
             Err(err) => tracing::error!(error = %err, "worker 启动失败，服务以降级模式运行"),
+        }
+
+        // QC 快通道：第二个 worker，不预热任何模型，只跑 numpy/cv2 的确定性检查。
+        // 单进程 worker 是串行 JSONL，一次 4 分钟的超分会把 /qc 一起堵死（PLAN 7.3）。
+        if config.fast_worker {
+            let mut fast = spawn;
+            fast.extra_env.push(("WHITEN_WARMUP".to_string(), "off".to_string()));
+            match Worker::start(fast).await {
+                Ok(worker) => {
+                    state = state.attach_fast_worker(worker.clone());
+                    shutdown_workers.push(worker);
+                    tracing::info!("QC 快通道 worker 已就绪");
+                }
+                Err(err) => tracing::warn!(error = %err, "QC 快通道启动失败，QC 退回模型 worker"),
+            }
+        }
+
+        // TTL 巡检：worker 串行，队列里有任务时不插队（下次再扫）。
+        if config.ttl_poll_seconds > 0 {
+            if let Some(worker) = state.worker.clone() {
+                let every = config.ttl_poll_seconds.max(5);
+                tokio::spawn(async move {
+                    let mut ticker = tokio::time::interval(Duration::from_secs(every));
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        ticker.tick().await;
+                        if worker.status().queue_depth > 0 {
+                            continue;
+                        }
+                        match worker
+                            .request_with_timeout("pool_ttl", json!({}), Duration::from_secs(5))
+                            .await
+                        {
+                            Ok(value) => {
+                                let unloaded = value
+                                    .get("unloaded")
+                                    .and_then(serde_json::Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                if !unloaded.is_empty() {
+                                    tracing::info!(?unloaded, "TTL 到期卸载");
+                                }
+                            }
+                            Err(err) => tracing::debug!(error = %err, "TTL 巡检失败"),
+                        }
+                    }
+                });
+            }
         }
     } else {
         tracing::warn!("未找到可用的 Python 解释器，worker 不会启动");
     }
-
-    let shutdown_worker = state.worker.clone();
     let app = whiten_backend::api::router(state.clone());
 
     let listener = tokio::net::TcpListener::bind(addr)
@@ -60,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
-    if let Some(worker) = shutdown_worker {
+    for worker in shutdown_workers {
         worker.shutdown().await;
     }
     Ok(())

@@ -53,6 +53,10 @@ pub struct Config {
     pub port: u16,
     pub restore_policy: RestorePolicy,
     pub vlm_review: bool,
+    /// QC / diff 走独立 worker（不排模型队列）。默认开。
+    pub fast_worker: bool,
+    /// 池的 TTL 巡检间隔（秒）；0 表示不巡检，只在请求时顺带清理。
+    pub ttl_poll_seconds: u64,
 }
 
 impl Config {
@@ -92,6 +96,15 @@ impl Config {
             "on" | "true" | "1" | "yes"
         );
 
+        let fast_worker = !matches!(
+            env_or("WHITEN_FAST_WORKER", "on").trim().to_ascii_lowercase().as_str(),
+            "off" | "false" | "0" | "no"
+        );
+        let ttl_poll_seconds = env_or("WHITEN_TTL_POLL_SECONDS", "60")
+            .trim()
+            .parse()
+            .unwrap_or(60);
+
         Ok(Self {
             samples_dir: root.join("samples"),
             sessions_dir: root.join("sessions"),
@@ -105,6 +118,8 @@ impl Config {
             port,
             restore_policy,
             vlm_review,
+            fast_worker,
+            ttl_poll_seconds,
         })
     }
 

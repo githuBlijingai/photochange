@@ -19,6 +19,7 @@
 | [09-teeth-eyes.md](09-teeth-eyes.md) | 阶段 7：FaceMesh 478 点、牙齿美白、眼白亮眼 |
 | [10-status.md](10-status.md) | 进度快照：项目路径、已完成/剩余阶段一览、已知边角 |
 | [11-localize-oneclick.md](11-localize-oneclick.md) | 阶段 8：BiSeNet 部件定位、oneclick 每步 QC 提交 |
+| [12-pool-queue.md](12-pool-queue.md) | 阶段 9：按评分预热、TTL 巡检、QC 快通道 |
 | [decisions.md](decisions.md) | 决策记录（ADR 风格），只追加不改写 |
 
 ## 环境（本机开发）

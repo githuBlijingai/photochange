@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-026，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-028，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -52,7 +52,7 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 78 单测 + 14 集成（1 ignored）、0 warning；Python 119 项（1 skipped）。
+当前基线：Rust 78 单测 + 16 集成（1 ignored）、0 warning；Python 123 项（1 skipped）。
 
 ## 千万不要提交
 
@@ -72,8 +72,8 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 
 ## 当前状态与下一步
 
-- 已完成 9 个编号阶段（PLAN 1–8、17 记忆层）+ 一轮加固轮；阶段 9–16 待做。
-- 下一步：**阶段 9 常驻池 + 队列**。之后 10 质量评估、11 身份一致性、12 人脸修复、
+- 已完成 10 个编号阶段（PLAN 1–9、17 记忆层）+ 一轮加固轮；阶段 10–16 待做。
+- 下一步：**阶段 10 质量评估 + pose 进 gate**。之后 11 身份一致性、12 人脸修复、
   13 API 收口、14 向导、15 Pi 接入、16 端到端标定。
 - 已知边角：`face_hash`、`attempts.jsonl` 未做；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
   Windows 未实机验证。

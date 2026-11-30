@@ -35,6 +35,8 @@ pub struct AppState {
     pub sessions: Arc<SessionStore>,
     pub guard: Arc<PathGuard>,
     pub worker: Option<Worker>,
+    /// QC / diff / fingerprint 的独立快通道。没有它（或关掉）时退回模型 worker。
+    pub fast_worker: Option<Worker>,
     pub memory: Arc<Memory>,
 }
 
@@ -52,6 +54,7 @@ impl AppState {
             sessions: Arc::new(SessionStore::new()),
             guard: Arc::new(guard),
             worker: None,
+            fast_worker: None,
             memory: Arc::new(memory),
         })
     }
@@ -59,6 +62,20 @@ impl AppState {
     pub fn attach_worker(mut self, worker: Worker) -> Self {
         self.worker = Some(worker);
         self
+    }
+
+    /// 挂上 QC 快通道。它不预热模型，只跑 numpy/cv2 的确定性检查。
+    pub fn attach_fast_worker(mut self, worker: Worker) -> Self {
+        self.fast_worker = Some(worker);
+        self
+    }
+
+    /// 确定性检查（QC / diff / 指纹）该走哪个进程：优先快通道。
+    ///
+    /// 单进程 worker 是串行 JSONL：一次 4 分钟的超分会把 `/qc` 一起堵住。
+    /// PLAN 7.3 要求 QC 不排模型队列，所以这里必须分开。
+    pub fn qc_worker(&self) -> Option<&Worker> {
+        self.fast_worker.as_ref().or(self.worker.as_ref())
     }
 
     pub fn worker_status(&self) -> WorkerStatus {
@@ -147,10 +164,29 @@ async fn health(State(state): State<AppState>) -> Json<HealthBody> {
 
 async fn pool_snapshot(state: &AppState) -> Option<Value> {
     let worker = state.worker.as_ref()?;
-    worker
+    // 这两个数在 Rust 侧就有，**不依赖** worker 回包——worker 正忙时反而最需要它们。
+    let queue_depth = worker.status().queue_depth;
+    let fast = state
+        .fast_worker
+        .as_ref()
+        .map(|w| json!(w.status().state))
+        .unwrap_or(Value::Null);
+
+    let mut snapshot = match worker
         .request_with_timeout("pool_status", json!({}), POOL_PROBE_TIMEOUT)
         .await
-        .ok()
+    {
+        Ok(value) => value,
+        Err(_) => json!({
+            "stale": true,
+            "note": "worker 正忙，池快照取不到；队列深度与快通道状态仍然准确",
+            "models": [],
+            "hot": [],
+        }),
+    };
+    snapshot["queue_depth"] = json!(queue_depth);
+    snapshot["fast_worker"] = fast;
+    Some(snapshot)
 }
 
 async fn pool_status(State(state): State<AppState>) -> AppResult<Json<Value>> {
@@ -291,7 +327,7 @@ async fn memory_hints(
     let mut phash = None;
     if let Some(input) = query.input.as_deref() {
         let path = state.guard.resolve_existing(input)?;
-        if let Some(worker) = state.worker.as_ref() {
+        if let Some(worker) = state.qc_worker() {
             match worker
                 .request_with_timeout(
                     "fingerprint",
@@ -712,7 +748,8 @@ async fn whiten(State(state): State<AppState>, Json(req): Json<WhitenReq>) -> Ap
     match worker.request("whiten", params).await {
         Ok(mut result) => {
             let faces = result.get("faces").cloned();
-            if let Some(qc) = auto_qc(&worker, &output, &input, &mask_path, faces).await {
+            let qc_worker = state.qc_worker().cloned().unwrap_or_else(|| worker.clone());
+            if let Some(qc) = auto_qc(&qc_worker, &output, &input, &mask_path, faces).await {
                 result["qc"] = qc.clone();
                 let mut guard = session.lock().expect("session mutex poisoned");
                 guard.attach_qc(qc);
@@ -880,7 +917,8 @@ async fn apply_op(
     match worker.request("op", params).await {
         Ok(mut result) => {
             let faces = result.get("faces").cloned();
-            if let Some(qc) = auto_qc(&worker, &output, &input, &mask_path, faces).await {
+            let qc_worker = state.qc_worker().cloned().unwrap_or_else(|| worker.clone());
+            if let Some(qc) = auto_qc(&qc_worker, &output, &input, &mask_path, faces).await {
                 result["qc"] = qc.clone();
                 let mut guard = session.lock().expect("session mutex poisoned");
                 guard.attach_qc(qc);
@@ -922,8 +960,7 @@ async fn session_qc(
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<Value>> {
     let worker = state
-        .worker
-        .as_ref()
+        .qc_worker()
         .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法执行 QC", None))?
         .clone();
     let session = state.sessions.get(&id)?;
@@ -985,8 +1022,7 @@ async fn diff_two(
     Json(req): Json<DiffReq>,
 ) -> AppResult<Json<Value>> {
     let worker = state
-        .worker
-        .as_ref()
+        .qc_worker()
         .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法比较", None))?
         .clone();
     let a = state.guard.resolve_existing(&req.a)?;
@@ -1090,6 +1126,7 @@ fn qc_passed(qc: Option<&Value>, ignored: &[&str]) -> bool {
 /// 暂存式跑一步：**QC 通过才提交**，不通过就撤回暂存，指针停在上一版。
 async fn run_staged(
     worker: &Worker,
+    qc_worker: &Worker,
     session: &Arc<Mutex<Session>>,
     kind: &str,
     method: &str,
@@ -1122,7 +1159,7 @@ async fn run_staged(
         .cloned();
     let boundaries = result.get("tiles").cloned();
     let qc = auto_qc_with_boundaries(
-        worker,
+        qc_worker,
         &output,
         // 超分改了尺寸：不给参照，让 size_match 这类检查直接缺席（同 /qc 的规则）。
         if uses_mask { Some(input.as_path()) } else { None },
@@ -1188,6 +1225,7 @@ async fn oneclick(
         .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法一键精修", None))?
         .clone();
     let session = state.sessions.get(&req.image_id)?;
+    let qc_worker = state.qc_worker().cloned().unwrap_or_else(|| worker.clone());
 
     let op_lock = {
         let guard = session.lock().expect("session mutex poisoned");
@@ -1276,7 +1314,7 @@ async fn oneclick(
     let mut committed = 0usize;
 
     for (kind, method, params, reason) in plan {
-        match run_staged(&worker, &session, kind, method, params, reason).await {
+        match run_staged(&worker, &qc_worker, &session, kind, method, params, reason).await {
             Ok(outcome) => {
                 if outcome.passed {
                     committed += 1;

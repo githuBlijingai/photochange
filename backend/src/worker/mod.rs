@@ -47,6 +47,8 @@ pub struct WorkerStatus {
     pub has_torch: bool,
     /// 启动时真正预热成功的模型（来自 init 返回）。
     pub warmup: Vec<String>,
+    /// 已发出、还没收到回包的请求数（队列深度；含正在执行的那条）。
+    pub queue_depth: usize,
 }
 
 impl WorkerStatus {
@@ -58,6 +60,7 @@ impl WorkerStatus {
             device: None,
             has_torch: false,
             warmup: Vec::new(),
+            queue_depth: 0,
         }
     }
 
@@ -69,6 +72,7 @@ impl WorkerStatus {
             device: None,
             has_torch: false,
             warmup: Vec::new(),
+            queue_depth: 0,
         }
     }
 }
@@ -387,7 +391,14 @@ impl Worker {
     }
 
     pub fn status(&self) -> WorkerStatus {
-        self.inner.status.lock().expect("status poisoned").clone()
+        let mut status = self.inner.status.lock().expect("status poisoned").clone();
+        status.queue_depth = self
+            .inner
+            .pending
+            .lock()
+            .expect("pending poisoned")
+            .len();
+        status
     }
 
     pub async fn request(&self, method: &str, params: Value) -> AppResult<Value> {
