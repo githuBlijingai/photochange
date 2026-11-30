@@ -3,7 +3,7 @@
 //! 阶段 2 已接上 worker：`/health` 反映 worker 真实状态，`/pool` 直通常驻池。
 //! 图像相关的端点仍返回 501，按 PLAN 第 10 节顺序推进。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, Query, State};
@@ -87,11 +87,11 @@ pub fn router(state: AppState) -> Router {
         .route("/retouch", post(retouch))
         .route("/analyze", post(analyze))
         .route("/whiten", post(whiten))
-        .route("/parse", post(pending))
+        .route("/parse", post(parse_parts))
         .route("/ground", post(pending))
         .route("/op", post(apply_op))
         .route("/restore", post(pending))
-        .route("/oneclick", post(pending))
+        .route("/oneclick", post(oneclick))
         .route("/export", post(pending))
         .route("/diff", post(diff_two))
         .route("/identity", post(pending))
@@ -439,19 +439,29 @@ async fn analyze(
         .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法分析", None))?
         .clone();
     let session = state.sessions.get(&req.image_id)?;
+    let result = analyze_current(&worker, &session, req.faces.clone()).await?;
+    Ok(Json(result))
+}
+
+/// 对当前产物跑一次门禁分析并写回会话。
+///
+/// `oneclick` 也走这里：它必须先知道 gate 结论，否则磨皮/美白可能在"该拒绝"的图上
+/// 跑完整条链路。
+async fn analyze_current(
+    worker: &Worker,
+    session: &Arc<Mutex<Session>>,
+    faces_given: Option<Value>,
+) -> AppResult<Value> {
     let image = {
         let mut guard = session.lock().expect("session mutex poisoned");
         guard.quota.spend_check()?;
         guard.current_path()
     };
 
-    let faces = match &req.faces {
-        Some(value) => value.clone(),
+    let faces = match faces_given {
+        Some(value) => value,
         None => worker
-            .request(
-                "detect",
-                json!({ "input": image.display().to_string() }),
-            )
+            .request("detect", json!({ "input": image.display().to_string() }))
             .await?
             .get("faces")
             .cloned()
@@ -494,7 +504,7 @@ async fn analyze(
         guard.save_meta()?;
     }
 
-    Ok(Json(result))
+    Ok(result)
 }
 
 #[derive(Debug, Deserialize)]
@@ -602,13 +612,29 @@ async fn auto_qc(
     mask: &std::path::Path,
     faces: Option<Value>,
 ) -> Option<Value> {
+    auto_qc_with_boundaries(worker, output, Some(reference), Some(mask), faces, None).await
+}
+
+/// 同 `auto_qc`，但可以不带 mask（超分就是全图）或带上 tile 网格（接缝检查要用）。
+async fn auto_qc_with_boundaries(
+    worker: &Worker,
+    output: &std::path::Path,
+    reference: Option<&std::path::Path>,
+    mask: Option<&std::path::Path>,
+    faces: Option<Value>,
+    boundaries: Option<Value>,
+) -> Option<Value> {
+    // 参照可以缺席：超分产物尺寸变了，拿旧图当参照只会让 size_match 误报 fail。
     let mut params = json!({
         "input": output.display().to_string(),
-        "ref": reference.display().to_string(),
-        "mask": mask.display().to_string(),
+        "ref": reference.map(|r| r.display().to_string()),
+        "mask": mask.map(|m| m.display().to_string()),
     });
     if let Some(faces) = faces {
         params["faces"] = faces;
+    }
+    if let Some(boundaries) = boundaries {
+        params["boundaries"] = boundaries;
     }
     match worker.request("qc", params).await {
         Ok(value) => Some(value),
@@ -981,6 +1007,350 @@ async fn diff_two(
         )
         .await?;
     Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+struct ParseReq {
+    image_id: String,
+    /// 不传就返回默认部件集（skin/face/eyes/brows/lips/teeth/hair/neck）
+    #[serde(default)]
+    parts: Option<Vec<String>>,
+}
+
+/// 人脸部件定位：合并 19 类得到部件 mask，返回路径与覆盖率。
+///
+/// 不产生产物、不移动指针——它是"看这张图在哪"，可以反复调用，只算检查额度。
+async fn parse_parts(
+    State(state): State<AppState>,
+    Json(req): Json<ParseReq>,
+) -> AppResult<Json<Value>> {
+    let worker = state
+        .worker
+        .as_ref()
+        .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法定位部件", None))?
+        .clone();
+    let session = state.sessions.get(&req.image_id)?;
+    let (image, mask_dir) = {
+        let mut guard = session.lock().expect("session mutex poisoned");
+        guard.quota.spend_check()?;
+        (guard.current_path(), guard.masks_dir())
+    };
+
+    let mut params = json!({
+        "input": image.display().to_string(),
+        "mask_dir": mask_dir.display().to_string(),
+    });
+    if let Some(parts) = &req.parts {
+        params["parts"] = json!(parts);
+    }
+    let result = worker.request("parse", params).await?;
+    Ok(Json(result))
+}
+
+#[derive(Debug, Deserialize)]
+struct OneclickReq {
+    image_id: String,
+    /// 磨皮强度 0~1，默认 0.7
+    #[serde(default)]
+    degree: Option<f64>,
+    /// 美白强度 0~1，默认 0.35
+    #[serde(default)]
+    strength: Option<f64>,
+    /// 长边小于它才自动超分；0 表示不超分。默认 1024
+    #[serde(default)]
+    upscale_below: Option<u32>,
+}
+
+/// 一步的结果：产物、QC 与耗时。
+struct StageOutcome {
+    qc: Option<Value>,
+    passed: bool,
+    ignored: Vec<String>,
+    width: u32,
+    height: u32,
+    sec: f64,
+}
+
+/// QC 是否通过。`ignored` 里的检查项不参与判定（但原始结果仍会返回）。
+fn qc_passed(qc: Option<&Value>, ignored: &[&str]) -> bool {
+    let Some(qc) = qc else {
+        // QC 本身跑不起来不阻断：产物已经生成，让调用方看到"没有 QC 结论"。
+        return true;
+    };
+    if let Some(checks) = qc.get("checks").and_then(Value::as_array) {
+        return !checks.iter().any(|check| {
+            let name = check.get("name").and_then(Value::as_str).unwrap_or_default();
+            check.get("status").and_then(Value::as_str) == Some("fail")
+                && !ignored.contains(&name)
+        });
+    }
+    qc.get("pass").and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// 暂存式跑一步：**QC 通过才提交**，不通过就撤回暂存，指针停在上一版。
+async fn run_staged(
+    worker: &Worker,
+    session: &Arc<Mutex<Session>>,
+    kind: &str,
+    method: &str,
+    mut params: Value,
+    reason: String,
+) -> AppResult<StageOutcome> {
+    let started = std::time::Instant::now();
+    let (input, output, mask_path) = {
+        let mut guard = session.lock().expect("session mutex poisoned");
+        let input = guard.current_path();
+        let artifact = guard.begin_artifact(kind, 0, 0, Some(reason))?;
+        let mask = guard
+            .masks_dir()
+            .join(format!("{:02}_{}.png", artifact.seq, kind));
+        (input, artifact.path, mask)
+    };
+    params["input"] = json!(input.display().to_string());
+    params["output"] = json!(output.display().to_string());
+    // 超分是全图操作，没有区域 mask；其余步骤都要把自己的 mask 交给 QC 判 ROI。
+    let uses_mask = method != "upscale";
+    if uses_mask {
+        params["mask"] = json!(mask_path.display().to_string());
+    }
+
+    let result = worker.request(method, params).await?;
+    // retouch 的 `faces` 是数量（int），只有数组才是 QC 能用的 bbox/关键点。
+    let faces = result
+        .get("faces")
+        .filter(|v| v.is_array())
+        .cloned();
+    let boundaries = result.get("tiles").cloned();
+    let qc = auto_qc_with_boundaries(
+        worker,
+        &output,
+        // 超分改了尺寸：不给参照，让 size_match 这类检查直接缺席（同 /qc 的规则）。
+        if uses_mask { Some(input.as_path()) } else { None },
+        uses_mask.then_some(mask_path.as_path()),
+        faces,
+        boundaries.clone(),
+    )
+    .await;
+    // 超分改了分辨率：clipping 是"图上高光/暗部截断的绝对比例"，和原图不可比，
+    // 否则一张亮背景的图每次超分都会 fail（实测 0.5% 阈值就是这么挂的）。
+    let ignored: &[&str] = if uses_mask { &[] } else { &["clipping"] };
+    let passed = qc_passed(qc.as_ref(), ignored);
+    let width = result.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let height = result.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+
+    {
+        let mut guard = session.lock().expect("session mutex poisoned");
+        guard.finish_artifact(width, height);
+        if passed {
+            if let Some(qc) = qc.as_ref() {
+                guard.attach_qc(qc.clone());
+            }
+            if uses_mask {
+                guard.set_mask(mask_path.clone());
+            }
+            if let Some(tiles) = boundaries {
+                guard.set_boundaries(tiles);
+            }
+            if let Some(arr) = result.get("faces").and_then(Value::as_array) {
+                if !arr.is_empty() {
+                    guard.faces_data = result.get("faces").cloned();
+                    guard.faces = arr.len();
+                }
+            }
+            guard.commit_artifact();
+        } else {
+            guard.discard_staging();
+        }
+        guard.save_meta()?;
+    }
+
+    Ok(StageOutcome {
+        qc,
+        passed,
+        ignored: ignored.iter().map(|s| s.to_string()).collect(),
+        width,
+        height,
+        sec: started.elapsed().as_secs_f64(),
+    })
+}
+
+/// 确定性一键精修：分析/门禁 → 超分（按需）→ 磨皮 → 美白 → 逐步 QC。
+///
+/// 每一步都"先暂存、QC 通过才提交"，任一步 QC 不过就停下，会话停在上一张
+/// 合格的图；不通过的那一步产物直接丢弃，不留半成品。
+async fn oneclick(
+    State(state): State<AppState>,
+    Json(req): Json<OneclickReq>,
+) -> AppResult<Json<Value>> {
+    let worker = state
+        .worker
+        .as_ref()
+        .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法一键精修", None))?
+        .clone();
+    let session = state.sessions.get(&req.image_id)?;
+
+    let op_lock = {
+        let guard = session.lock().expect("session mutex poisoned");
+        guard.op_lock()
+    };
+    let _permit = op_lock.lock().await;
+
+    // 1) 门禁：没分析过就先分析。reject 直接拒绝，别把整条链路跑道底。
+    let need_analyze = {
+        let guard = session.lock().expect("session mutex poisoned");
+        guard.gate.is_none() || guard.faces == 0
+    };
+    if need_analyze {
+        analyze_current(&worker, &session, None).await?;
+    }
+    let gate = {
+        let guard = session.lock().expect("session mutex poisoned");
+        guard.gate_view()
+    };
+    if gate.verdict == crate::session::GateVerdict::Reject {
+        return Err(AppError::GateRejected {
+            message: "人脸门禁未通过，拒绝一键精修".into(),
+            hint: Some(gate.warnings.join("；")),
+        });
+    }
+
+    // 2) 配额：整条链路算一次变更。
+    {
+        let mut guard = session.lock().expect("session mutex poisoned");
+        guard.quota.spend_oneclick()?;
+    }
+
+    let degree = clamp_strength(req.degree.unwrap_or(0.7));
+    let strength = clamp_strength(req.strength.unwrap_or(0.35));
+    let upscale_below = req.upscale_below.unwrap_or(1024);
+    let (long_side, faces_data) = {
+        let guard = session.lock().expect("session mutex poisoned");
+        let (w, h) = guard.current_dims();
+        (w.max(h), guard.faces_data.clone())
+    };
+
+    let mut plan: Vec<(&str, &str, Value, String)> = Vec::new();
+    let mut upscale_allowed = false;
+    if upscale_below > 0 && long_side < upscale_below {
+        match {
+            let mut guard = session.lock().expect("session mutex poisoned");
+            guard.quota.spend_upscale_slot()
+        } {
+            Ok(()) => {
+                upscale_allowed = true;
+                plan.push((
+                    "upscale",
+                    "upscale",
+                    json!({ "target_long_side": 2048 }),
+                    "一键精修：超分".to_string(),
+                ));
+            }
+            Err(err) => {
+                // 超分额度用完不该拖垮一键：跳过它，继续磨皮/美白。
+                tracing::warn!(error = %err, "一键精修的自动超分被跳过");
+            }
+        }
+    }
+
+    let mut retouch_params = json!({ "degree": degree });
+    let mut whiten_params = json!({ "strength": strength, "region": "skin" });
+    if let Some(faces) = &faces_data {
+        retouch_params["faces"] = faces.clone();
+        whiten_params["faces"] = faces.clone();
+    }
+    plan.push((
+        "retouch",
+        "retouch",
+        retouch_params,
+        format!("一键精修：磨皮 degree={degree:.2}"),
+    ));
+    plan.push((
+        "whiten",
+        "whiten",
+        whiten_params,
+        format!("一键精修：美白 strength={strength:.2}"),
+    ));
+
+    let mut steps: Vec<Value> = Vec::new();
+    let mut stopped: Option<Value> = None;
+    let mut committed = 0usize;
+
+    for (kind, method, params, reason) in plan {
+        match run_staged(&worker, &session, kind, method, params, reason).await {
+            Ok(outcome) => {
+                if outcome.passed {
+                    committed += 1;
+                }
+                let suggest = outcome
+                    .qc
+                    .as_ref()
+                    .and_then(|v| v.get("suggest"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                steps.push(json!({
+                    "step": kind,
+                    "pass": outcome.passed,
+                    "ignored": outcome.ignored,
+                    "sec": round3(outcome.sec),
+                    "width": outcome.width,
+                    "height": outcome.height,
+                    "qc": outcome.qc,
+                }));
+                if !outcome.passed {
+                    // 这一步已撤回暂存，会话仍停在上一个合格产物。
+                    if kind == "upscale" {
+                        let mut guard = session.lock().expect("session mutex poisoned");
+                        guard.quota.refund_upscale_slot();
+                    }
+                    stopped = Some(json!({ "step": kind, "suggest": suggest }));
+                    break;
+                }
+            }
+            Err(err) => {
+                let mut guard = session.lock().expect("session mutex poisoned");
+                if committed == 0 {
+                    guard.quota.refund_oneclick();
+                }
+                if upscale_allowed && kind == "upscale" {
+                    guard.quota.refund_upscale_slot();
+                }
+                let _ = guard.save_meta();
+                drop(guard);
+                return Err(err);
+            }
+        }
+    }
+
+    let view = {
+        let guard = session.lock().expect("session mutex poisoned");
+        guard.save_meta()?;
+        guard.to_json()
+    };
+    if stopped.is_none() && committed == 0 {
+        // 一步都没跑成（理论上只会在超分被跳过且后面全失败时出现）。
+        let mut guard = session.lock().expect("session mutex poisoned");
+        guard.quota.refund_oneclick();
+        let _ = guard.save_meta();
+    }
+
+    tracing::info!(
+        steps = steps.len(),
+        committed,
+        stopped = stopped.is_some(),
+        "一键精修结束"
+    );
+    Ok(Json(json!({
+        "session": view,
+        "pass": stopped.is_none(),
+        "steps": steps,
+        "stopped": stopped,
+        "gate": gate,
+        "params": { "degree": degree, "strength": strength, "upscale_below": upscale_below },
+    })))
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
 }
 
 /// 计划内但尚未实现：明确 501，而不是 404。

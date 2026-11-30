@@ -27,7 +27,6 @@ from .protocol import WorkerError
 PENDING_METHODS = {
     "quality",
     "restore",
-    "parse",
     "ground",
     "oneclick",
     "preview",
@@ -336,6 +335,35 @@ class Runtime:
             facemesh=facemesh,
         )
 
+    def parse(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
+        """人脸部件定位：返回各部件 mask 路径与覆盖率。"""
+        from . import parse as face_parse
+
+        src = str(params.get("input") or "")
+        mask_dir = str(params.get("mask_dir") or "")
+        if not src or not mask_dir:
+            raise WorkerError("bad_request", "parse 需要 input 与 mask_dir")
+        parts = params.get("parts")
+        if parts is not None and not isinstance(parts, list):
+            raise WorkerError("bad_request", "parts 必须是字符串数组")
+
+        handle = self._require_pool().ensure("face_parsing").handle
+        if not handle or handle.get("stub"):
+            raise WorkerError(
+                "model_unavailable",
+                "部件定位权重未加载",
+                "把 faceparser.onnx 放到 models/face_parsing/（见 docs/11）",
+            )
+        try:
+            return face_parse.parse_parts(
+                handle,
+                src,
+                mask_dir,
+                [str(p) for p in parts] if parts else None,
+            )
+        except ValueError as exc:
+            raise WorkerError("bad_request", str(exc), "部件名见 parse.PARTS") from exc
+
     def landmarks(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
         """FaceMesh 478 点 + 虹膜 + 姿态。阶段 10 的 gate 会用到 pose/eye_open。"""
         from . import faces as face_detect
@@ -451,6 +479,7 @@ HANDLERS: dict[str, Handler] = {
     "retouch": Runtime.retouch,
     "whiten": Runtime.whiten,
     "op": Runtime.op,
+    "parse": Runtime.parse,
     "landmarks": Runtime.landmarks,
     "detect": Runtime.detect,
     "analyze": Runtime.analyze,

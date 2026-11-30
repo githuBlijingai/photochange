@@ -38,6 +38,13 @@ def build_loaders() -> dict[str, Loader]:
     except ImportError as exc:
         log(f"FaceMesh 加载器不可用（{exc}），将使用桩")
 
+    try:
+        from . import parse as face_parse
+
+        loaders["face_parsing"] = face_parse.load
+    except ImportError as exc:
+        log(f"部件定位加载器不可用（{exc}），将使用桩")
+
     if not registry.has_torch():
         return loaders
 

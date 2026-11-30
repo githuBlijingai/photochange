@@ -30,9 +30,9 @@ export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 ```
 
-## 2. 已完成：8 个编号阶段（1–7 + 17 记忆层）+ 加固轮
+## 2. 已完成：9 个编号阶段（1–8 + 17 记忆层）+ 加固轮
 
-> 进度口径按 PLAN 编号：已完成 8 个；加固轮不计入编号（是一轮额外排查）。下一个编号阶段是 8。
+> 进度口径按 PLAN 编号：已完成 9 个；加固轮不计入编号（是一轮额外排查）。下一个编号阶段是 9。
 
 | 阶段 | 做了什么 | 关键产出 |
 |---|---|---|
@@ -43,19 +43,19 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 | 5 | 磨皮模型接入 | UNet ROI 推理、尺寸不变、ROI 外 0 改动、YuNet 人脸检测、物理核线程统一 |
 | 6 | 美白 + 16 个影调/色彩/质感算子 | gamma 提亮、光源估计自动降强度、五官排除、失败退配额、未开放算子 501 |
 | 7 | 牙齿美白 + 眼白亮眼 | FaceMesh 478 点+虹膜（cv2.dnn，6.7ms/脸）、牙齿 mask 25.6% 覆盖、眼白只动 L、失败 422 不落产物 |
+| 8 | 部件定位 + oneclick | BiSeNet 19 类 ONNX（53MB、0.22s，`/parse`）；`/oneclick` 分析→超分(按需)→磨皮→美白，每步先暂存、QC 通过才提交 | 落点：skin 26.6% / face 21.0% / hair 15.4%；oneclick 212.1s、3 步全 pass、`pointer 3`、只扣 1 次变更；QC 不过停在 whiten 并给 suggest |
 | 17 | 记忆层（提前做） | 三层记忆、pHash 指纹、n<3 经验只展示不推荐、原子写、库内无图 |
 | 加固轮 | 阶段 5 后按错误类型二轮排查 | 修 6 个静默错误：多脸取错对象、断连产物悬空、同会话并发交错、undo 后 mask 残留、tile 网格未落盘、尺寸变化仍逐像素比 |
 
 当前测试基线：
 
-- Rust：`75` 单测 + `9` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
-- Python：`112` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
+- Rust：`78` 单测 + `14` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
+- Python：`119` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
 
-## 3. 剩余：9 个编号阶段（8–16）
+## 3. 剩余：8 个编号阶段（9–16）
 
 | 阶段 | 要做什么 | 怎么算完成 |
 |---|---|---|
-| 8 | **定位 + oneclick**：部件 mask 统一落点；一次请求跑完整套精修；内部 QC fail 能停下并给建议 | 部件落点正确；oneclick 一次完成；QC fail 停止 |
 | 9 | **常驻池 + 队列**：按分数预热前 3、TTL 卸载、预算淘汰、同模型并发只加载一次、QC 快通道不被模型队列阻塞 | `/pool` 数据正确；预热/淘汰行为可观测 |
 | 10 | **质量评估 + FaceMesh 接 gate**：MUSIQ 打分（缺失可降级）；yaw/roll/眼开合接入门禁 | 分数可用；关键点落位；pose 解出并参与 gate |
 | 11 | **身份一致性**：ArcFace 13MB，同人 cosine > 0.8、不同人 < 0.5，侧脸/遮挡返回 `aligned:false` | 阈值达标；不假通过；权重常驻不超预算 |
@@ -67,7 +67,7 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
 ## 4. 已知的边角（不阻塞，记着别忘）
 
-1. **记忆层还差两件**：`face_hash` 未做；`attempts.jsonl` 未做；`POST /memory/record` 目前需显式调用（阶段 8/12 接自动记录）。
+1. **记忆层还差两件**：`face_hash` 未做；`attempts.jsonl` 未做；`POST /memory/record` 目前需显式调用（阶段 12 接自动记录）。
 2. **断连不退配额**：客户端中途断开时 `PendingArtifact` 回滚产物但不退额度（Drop 里不知道算子）。用户已同意先不管。
 3. **牙齿/眼白阈值是经验值**：等阶段 16 用样例回标。
 4. **Windows 未实机验证**：目前只在 Linux 跑通；待验证项是 `.venv/Scripts/python.exe` 路径、torch 安装源、icacls 与长路径（阶段 13/14 适配）。
@@ -88,4 +88,4 @@ cd "/home/lijinghai/DS Bot/whiten" && WHITEN_ROOT="$PWD" WHITEN_PORT=18780 WHITE
   RUST_LOG=warn cargo run --quiet --bin whiten-server
 ```
 
-下一个动作：**阶段 8（定位 + oneclick）**。
+下一个动作：**阶段 9（常驻池 + 队列）**。

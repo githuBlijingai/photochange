@@ -198,3 +198,28 @@
   条目；加载失败也保留计数；`_load_usage()` 恢复 `uses` 总次数。
 - 代价：`_entries` 里会长久保留冷条目（10 个模型量级，可忽略）；换来的是评分与
   预热决策依据真实历史，而不是"谁最近被重载过谁就热"。
+
+## D-025 部件定位用 BiSeNet ONNX，不用 SegFormer
+
+- 背景：PLAN 第 4 节点名 `jonathandinu/face-parsing`（SegFormer，19 类，估 60MB）。
+  实测权重 **338MB**，512 输入在 4 核 CPU 上 **9–13s**，而且依赖 torchvision 的
+  预处理（本机没装，只能走 PIL 后备）。
+- 决定：改用同一套 19 类的 BiSeNet ONNX（`bluefoxcreation/Face_parsing_onnx`，
+  权重来自 zllrunning/face-parsing），**53MB、0.3–1.0s、`cv2.dnn` 直接跑**，
+  和 FaceMesh / YuNet 一样零新运行时依赖，权重也放得进 git。
+- 代价：类别索引是 BiSeNet 的固定顺序（不是 SegFormer 的 id2label），合并部件时
+  必须按下标映射、不能按名字索引；换来的是 10 倍速度和 1/6 体积。
+  对比证据在 docs/11。
+
+## D-026 oneclick 在 Rust 编排，每步"先暂存、QC 通过才提交"
+
+- 背景：PLAN 6.2 把 `oneclick.py` 放在 worker，但状态（产物、指针、配额）全在
+  Rust；worker 侧编排会让"哪一步失败、回滚到哪"变成跨进程猜。
+- 决定：`POST /oneclick` 在 Rust 编排：分析/门禁 → 超分（按需）→ 磨皮 → 美白，
+  每一步复用 `begin_artifact` / `commit_artifact`，并且**先跑该步 QC，通过才提交**；
+  任一步 QC 不过就丢弃该步暂存、停在上一张合格图，返回 `stopped.step` 与
+  `suggest`。整条链路只占 **1 次变更配额**，内部超分只占"超分 1 次/图"。
+- 细节：超分产物尺寸变了，QC 不传参照（同 `/qc` 的规则），否则 `size_match`
+  会把成功的超分判成失败——第一版就踩了这个坑。
+- 代价：oneclick 一步到底，中间步骤不在产物列表里（整体可 undo，不能逐步回退）；
+  换来的是失败时状态干净、配额只算一次。

@@ -1,0 +1,271 @@
+//! HTTP 层端到端：真的起点 worker、真的走 axum 路由。
+//!
+//! 阶段 8 的 `/parse` 与 `/oneclick` 光测 worker 方法不够——"QC 不过就停、
+//! 指针不动"是 **Rust 侧的编排行为**，必须从 HTTP 这一层看。
+
+use std::path::{Path, PathBuf};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use whiten_backend::api::{router, AppState};
+use whiten_backend::config::Config;
+use whiten_backend::worker::{SpawnConfig, Worker};
+
+fn project_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("backend 应该在项目根下")
+        .to_path_buf()
+}
+
+fn find_python(root: &Path) -> Option<PathBuf> {
+    let candidate = root.join(".venv").join("bin").join("python");
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+    let win = root.join(".venv").join("Scripts").join("python.exe");
+    if win.is_file() {
+        return Some(win);
+    }
+    None
+}
+
+/// 临时 root：把样例图拷进去，会话与产物都落在 tempdir，不污染项目。
+fn prepare_root() -> Option<(tempfile::TempDir, PathBuf)> {
+    let root = project_root();
+    let sample = root.join("samples").join("face_test.jpg");
+    if !sample.exists() {
+        eprintln!("跳过：找不到 samples/face_test.jpg");
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let samples = dir.path().join("samples");
+    std::fs::create_dir_all(&samples).unwrap();
+    std::fs::copy(&sample, samples.join("face_test.jpg")).unwrap();
+    // 没有人脸的图，用来测 gate reject 路径（YuNet 在它上面检测不到脸）。
+    std::fs::copy(
+        root.join("samples").join("sr_in_512.png"),
+        samples.join("noface.png"),
+    )
+    .unwrap();
+    // 这张图在 strength=1.0 时美白 QC 会真的 fail（color_shift 9.88、plaster 7.43），
+    // 用来验证"QC 不过就停"的链路。
+    std::fs::copy(
+        root.join("samples").join("smile_cc0.jpg"),
+        samples.join("smile.png"),
+    )
+    .unwrap();
+    Some((dir, samples))
+}
+
+async fn setup() -> Option<(tempfile::TempDir, AppState, Worker)> {
+    let (dir, _samples) = prepare_root()?;
+    let root = project_root();
+    let python = find_python(&root)?;
+    let cfg = Config::from_root(dir.path()).expect("配置应能装配");
+    cfg.ensure_dirs().expect("目录应能创建");
+    let worker = Worker::start(SpawnConfig {
+        python,
+        root: dir.path().to_path_buf(),
+        worker_dir: root.join("worker"),
+        models_dir: root.join("models"),
+        device: "cpu".to_string(),
+        extra_env: vec![("WHITEN_WARMUP".to_string(), "off".to_string())],
+    })
+    .await
+    .expect("worker 应能启动");
+    let state = AppState::new(cfg).expect("状态应能装配").attach_worker(worker.clone());
+    Some((dir, state, worker))
+}
+
+async fn call(state: &AppState, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = router(state.clone()).oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        json!({ "raw": String::from_utf8_lossy(&bytes).to_string() })
+    });
+    (status, value)
+}
+
+async fn new_session(state: &AppState, name: &str) -> String {
+    let (status, body) = call(
+        state,
+        "POST",
+        "/session",
+        json!({ "input": format!("samples/{name}") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["image_id"].as_str().expect("应有 image_id").to_string()
+}
+
+#[tokio::test]
+async fn parse_returns_part_masks_with_sane_coverage() {
+    let Some((_dir, state, worker)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+
+    let (status, body) = call(&state, "POST", "/parse", json!({ "image_id": id })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["width"], 512);
+
+    let skin = &body["parts"]["skin"];
+    let coverage = skin["coverage"].as_f64().unwrap();
+    assert!(coverage > 0.02, "人脸图的皮肤覆盖率不该接近 0：{skin}");
+    let path = skin["path"].as_str().unwrap();
+    assert!(Path::new(path).exists(), "mask 文件必须落盘");
+
+    // 五官落点：眼睛 mask 应该比整张图小得多，且落在人脸框内。
+    let eyes = &body["parts"]["eyes"];
+    assert!(eyes["coverage"].as_f64().unwrap() < 0.05, "{eyes}");
+    assert!(body["labels"]["skin"].as_f64().unwrap() > 0.01);
+
+    worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn parse_rejects_unknown_part() {
+    let Some((_dir, state, worker)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/parse",
+        json!({ "image_id": id, "parts": ["nope"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bad_request");
+
+    worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneclick_commits_each_verified_step() {
+    let Some((_dir, state, worker)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/oneclick",
+        json!({ "image_id": id, "upscale_below": 0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pass"], true, "{body}");
+    assert!(body["stopped"].is_null());
+
+    let steps = body["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "不超分时应只有磨皮 + 美白：{body}");
+    assert_eq!(steps[0]["step"], "retouch");
+    assert_eq!(steps[1]["step"], "whiten");
+    for step in steps {
+        assert_eq!(step["pass"], true, "{step}");
+        assert!(step["qc"]["checks"].is_array(), "每步都要带 QC 证据");
+    }
+
+    let session = &body["session"];
+    assert_eq!(session["pointer"], 2);
+    let kinds: Vec<&str> = session["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, vec!["retouch", "whiten"]);
+    assert!(session["artifacts"][1]["mask"].is_string());
+
+    // 配额：整条链路只算 1 次变更。
+    assert_eq!(session["quota"]["changes_used"], 1, "{session}");
+
+    // 最终产物能过 /qc。
+    let (qc_status, qc) = call(&state, "GET", &format!("/qc/{id}"), json!({})).await;
+    assert_eq!(qc_status, StatusCode::OK, "{qc}");
+    assert_eq!(qc["pass"], true, "{qc}");
+
+    worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneclick_gate_reject_touches_nothing() {
+    let Some((_dir, state, worker)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "noface.png").await;
+
+    let (status, body) = call(&state, "POST", "/oneclick", json!({ "image_id": id })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], "gate_rejected", "{body}");
+
+    let (_, session) = call(&state, "GET", &format!("/session/{id}"), json!({})).await;
+    assert_eq!(session["pointer"], 0, "被拒绝时指针不动");
+    assert_eq!(session["artifacts"].as_array().unwrap().len(), 0);
+    assert_eq!(session["quota"]["changes_used"], 0, "拒绝不该扣变更额度");
+
+    worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneclick_stops_at_first_failing_qc_and_keeps_previous_state() {
+    let Some((_dir, state, worker)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "smile.png").await;
+
+    // strength=1.0 在这张图上会让美白 QC 真的 fail（color_shift / plaster_face），
+    // 正是"任一项 fail 就停"要覆盖的场景。
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/oneclick",
+        json!({ "image_id": id, "degree": 1.0, "strength": 1.0, "upscale_below": 0 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pass"], false, "{body}");
+    assert_eq!(body["stopped"]["step"], "whiten", "{body}");
+    assert_eq!(body["stopped"]["suggest"]["op"], "whiten", "{body}");
+
+    let steps = body["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "磨皮通过，美白失败后必须停：{body}");
+    assert_eq!(steps[0]["pass"], true);
+    assert_eq!(steps[1]["pass"], false);
+
+    // 失败的那一步已经撤回：指针停在磨皮产物上，产物列表只有 1 个。
+    let session = &body["session"];
+    assert_eq!(session["pointer"], 1, "{session}");
+    let artifacts = session["artifacts"].as_array().unwrap();
+    assert_eq!(artifacts.len(), 1);
+    assert_eq!(artifacts[0]["kind"], "retouch");
+
+    // 整条链路只扣 1 次变更，失败不额外惩罚。
+    assert_eq!(session["quota"]["changes_used"], 1, "{session}");
+
+    // 失败的产物文件不能留在 artifacts 目录里。
+    let dir = session["artifacts"][0]["path"].as_str().unwrap().to_string();
+    let artifacts_dir = Path::new(&dir).parent().unwrap();
+    let names: Vec<String> = std::fs::read_dir(artifacts_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(names, vec!["01_retouch.png".to_string()], "{names:?}");
+
+    worker.shutdown().await;
+}

@@ -450,6 +450,34 @@ impl Quota {
         Ok(())
     }
 
+    /// 一键精修：整条链路只算一次变更。
+    ///
+    /// 链路内部的磨皮/美白不再单独扣额度——它们不是独立的用户操作，失败时由
+    /// `refund_oneclick` 一次性退还。
+    pub fn spend_oneclick(&mut self) -> AppResult<()> {
+        self.spend_change_raw()
+    }
+
+    pub fn refund_oneclick(&mut self) {
+        self.changes = self.changes.saturating_sub(1);
+    }
+
+    /// oneclick 内部的超分只占"超分 1 次/图"这个额度，不重复计变更。
+    pub fn spend_upscale_slot(&mut self) -> AppResult<()> {
+        if self.upscales >= MAX_UPSCALES {
+            return Err(AppError::QuotaExceeded {
+                message: "每张图只允许超分 1 次".into(),
+                hint: Some("超分只在输入长边明显不足时做一次".into()),
+            });
+        }
+        self.upscales += 1;
+        Ok(())
+    }
+
+    pub fn refund_upscale_slot(&mut self) {
+        self.upscales = self.upscales.saturating_sub(1);
+    }
+
     pub fn spend_upscale(&mut self) -> AppResult<()> {
         if self.upscales >= MAX_UPSCALES {
             return Err(AppError::QuotaExceeded {
