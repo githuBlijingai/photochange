@@ -61,4 +61,12 @@ def build_loaders() -> dict[str, Loader]:
         loaders["retouch"] = retouch.load
     except ImportError as exc:
         log(f"磨皮加载器不可用（{exc}），将使用桩")
+
+    # MUSIQ 是可选增强：import 失败就让 quality 降级为手工指标（PLAN 6.2）。
+    try:
+        from . import qa
+
+        loaders["musiq"] = qa.load
+    except ImportError as exc:
+        log(f"质量模型加载器不可用（{exc}），quality 将降级为手工指标")
     return loaders

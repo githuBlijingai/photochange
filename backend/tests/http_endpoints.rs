@@ -342,3 +342,60 @@ async fn pool_reports_queue_depth_and_fast_worker() {
     assert!(pool["stats"]["loads"].is_number(), "{pool}");
     shutdown_all(&state).await;
 }
+
+#[tokio::test]
+async fn analyze_wires_facelandmark_pose_into_the_gate() {
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+
+    let (status, body) = call(&state, "POST", "/analyze", json!({ "image_id": id })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let checks = body["checks"].as_array().expect("gate 必须带 checks");
+    let pose = checks
+        .iter()
+        .find(|c| c["name"] == "pose")
+        .expect("应有 pose 检查");
+    assert_ne!(pose["status"], "skipped", "FaceMesh 在时应算出真实姿态：{pose}");
+    assert!(pose["value"]["yaw"].is_number(), "{pose}");
+    assert!(pose["value"]["roll"].is_number(), "{pose}");
+
+    let eye = checks
+        .iter()
+        .find(|c| c["name"] == "eye_open")
+        .expect("应有眼开合检查");
+    assert!(eye["value"].is_number(), "{eye}");
+    assert_eq!(body["landmarks"]["points"], 478, "{body}");
+
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn metrics_degrades_to_manual_score_without_musiq() {
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+
+    let (status, body) = call(&state, "GET", &format!("/metrics/{id}"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let quality = &body["quality"];
+    assert_eq!(quality["score_source"], "manual", "{quality}");
+    assert_eq!(quality["degraded"], true, "没装 MUSIQ 时必须标注降级：{quality}");
+    assert!(
+        quality["degraded_reason"].as_str().unwrap_or("").contains("MUSIQ"),
+        "{quality}"
+    );
+    let score = quality["manual"]["score"].as_f64().unwrap();
+    assert!(score > 0.0 && score <= 100.0, "{quality}");
+    assert!(quality["musiq"].is_null());
+
+    // 检查类端点只占检查额度，不动变更额度。
+    let (_, session) = call(&state, "GET", &format!("/session/{id}"), json!({})).await;
+    assert_eq!(session["quota"]["changes_used"], 0, "{session}");
+    assert_eq!(session["quota"]["checks_used"], 1, "{session}");
+
+    shutdown_all(&state).await;
+}

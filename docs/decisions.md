@@ -243,3 +243,24 @@
   显式名单与 `off` 仍然可用（测试与调试都靠它）。
 - 代价：启动时加载哪 3 个模型会随用量变化，日志里会打出选中的名单；
   换来的是预热跟着实际使用走，而不是跟着代码里的常量走。
+
+## D-029 MUSIQ 保持可选，手工分兜底（本机不可用）
+
+- 背景：PLAN 指定 `pyiqa` 的 MUSIQ（~90MB）。实际试装：`pyiqa` 依赖
+  `opencv-python`（非 headless），会和项目的 `opencv-python-headless` 抢 `cv2`；
+  用 `--no-deps` 装 `pyiqa` + `torchvision==0.29.2` 后，`import torchvision` 报
+  `operator torchvision::nms does not exist`（与 torch 2.15.0+cpu 二进制不兼容）。
+- 决定：MUSIQ 作为**可选增强**——`qa.load()` 动态 import pyiqa，装不上就
+  `degraded=true` + 具体原因，返回手工分（0–100，四分量加权）。
+  `score_source` 明确区分 `musiq` / `manual`，两把尺子的阈值不许混用。
+- 代价：默认环境没有模型级质量分；换来的是环境不被 opencv 冲突污染，
+  且"质量分"这一栏永远有值、永远说明来源。
+
+## D-030 姿态在 /analyze 里算，gate 只消费
+
+- 背景：gate 早就有 pose / eye_open 阈值，但调用方从来没给过值，一直是 skipped。
+- 决定：`/analyze` 拿到人脸框后跑 FaceMesh，把 `yaw/roll/eye_open` 传给
+  `gate.evaluate(pose=…)`；FaceMesh 不可用时这两项标 `skipped` 并写原因，不阻断。
+  越界结论是 **warn**（偏侧脸仍可磨皮/美白，只是部件定位会偏）。
+- 代价：每次 analyze 多 6.7ms 与一次 FaceMesh 加载；换来的是门禁第一次真正
+  "有数可依"，而不是永远 skipped。

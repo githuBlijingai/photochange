@@ -25,7 +25,6 @@ from .protocol import WorkerError
 
 # 计划里已定义、但本阶段还没实现的方法：明确报 not_implemented，而不是 unknown_method。
 PENDING_METHODS = {
-    "quality",
     "restore",
     "ground",
     "oneclick",
@@ -404,14 +403,65 @@ class Runtime:
         return {"faces": face_detect.detect(src), "detector": "yunet"}
 
     def analyze(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
-        """门禁 + 基础指标。人脸检测属于阶段 10，这里只接受上游给的人脸框。"""
+        """门禁 + 姿态。有 FaceMesh 就把 yaw/roll/眼开合真的算出来，没有就降级。"""
         path = self._abs_path(params, "analyze")
+        faces = params.get("faces") or []
+        pose = params.get("pose")
+        landmarks_info = None
+
+        if pose is None and faces:
+            try:
+                from . import landmarks
+
+                handle = self._require_pool().ensure("facemesh").handle
+                preds = landmarks.predict_faces(imageio.imread(path), faces, handle)
+                pose = preds[0]["pose"]
+                landmarks_info = {
+                    "faces": len(preds),
+                    "pose": pose,
+                    "points": len(preds[0]["points"]),
+                }
+            except WorkerError as exc:
+                # 关键点失败不阻断门禁：pose 检查会明确写 skipped 及原因。
+                protocol.log(f"FaceMesh 不可用，gate 跳过姿态检查：{exc.message}")
+                landmarks_info = {"faces": 0, "error": exc.message}
+
         try:
-            return gate.evaluate(path, faces=params.get("faces") or [])
+            result = gate.evaluate(path, faces=faces, pose=pose)
         except FileNotFoundError:
             raise WorkerError("not_found", f"文件不存在：{path}") from None
         except Exception as exc:
             raise WorkerError("gate_failed", f"门禁执行失败：{exc}") from exc
+
+        if landmarks_info is not None:
+            result["landmarks"] = landmarks_info
+        return result
+
+    def quality(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
+        """质量评估：MUSIQ 可用就用，不可用降级为手工分并说明原因。"""
+        from . import qa
+
+        path = self._abs_path(params, "quality")
+        faces = params.get("faces")
+        faces = faces if isinstance(faces, list) else None
+        handle = None
+        reason = None
+        try:
+            entry = self._require_pool().ensure("musiq")
+            handle = entry.handle
+            if not handle or handle.get("stub"):
+                reason = "质量模型未安装（当前是桩）"
+                handle = None
+        except WorkerError as exc:
+            reason = exc.message
+            handle = None
+
+        try:
+            return qa.assess(path, faces=faces, musiq=handle, degraded_reason=reason)
+        except FileNotFoundError:
+            raise WorkerError("not_found", f"文件不存在：{path}") from None
+        except Exception as exc:
+            raise WorkerError("quality_failed", f"质量评估失败：{exc}") from exc
 
     def qc(self, params: dict[str, Any], _req: str) -> dict[str, Any]:
         """确定性质量检查：不加载任何模型。"""
@@ -488,6 +538,7 @@ HANDLERS: dict[str, Handler] = {
     "landmarks": Runtime.landmarks,
     "detect": Runtime.detect,
     "analyze": Runtime.analyze,
+    "quality": Runtime.quality,
     "qc": Runtime.qc,
     "diff": Runtime.diff,
     "fingerprint": Runtime.fingerprint,

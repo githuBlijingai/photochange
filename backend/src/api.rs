@@ -112,7 +112,7 @@ pub fn router(state: AppState) -> Router {
         .route("/export", post(pending))
         .route("/diff", post(diff_two))
         .route("/identity", post(pending))
-        .route("/metrics/{id}", get(pending))
+        .route("/metrics/{id}", get(metrics))
         .route("/preview/{id}", get(pending))
         .route("/qc/{id}", get(session_qc))
         .route("/crop/{id}", get(pending))
@@ -1389,6 +1389,38 @@ async fn oneclick(
 
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
+}
+
+/// 当前产物的质量画像：MUSIQ 可用就给参考分，否则降级为手工分（带原因）。
+///
+/// 检查类端点：不占变更配额，只占检查额度（PLAN 5.2）。
+async fn metrics(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> AppResult<Json<Value>> {
+    let worker = state
+        .worker
+        .as_ref()
+        .ok_or_else(|| AppError::worker("worker_unavailable", "worker 未就绪，无法评估质量", None))?
+        .clone();
+    let session = state.sessions.get(&id)?;
+
+    let (image, faces) = {
+        let mut guard = session.lock().expect("session mutex poisoned");
+        guard.quota.spend_check()?;
+        (guard.current_path(), guard.faces_data.clone())
+    };
+
+    let mut params = json!({ "input": image.display().to_string() });
+    if let Some(faces) = faces {
+        params["faces"] = faces;
+    }
+    let quality = worker.request("quality", params).await?;
+    Ok(Json(json!({
+        "image_id": id,
+        "image": image.display().to_string(),
+        "quality": quality,
+    })))
 }
 
 /// 计划内但尚未实现：明确 501，而不是 404。

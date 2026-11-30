@@ -12,8 +12,8 @@
 
 ## 当前进度（2026-11-29）
 
-按 PLAN 编号已完成 **10 个阶段**（1–9 + 17 记忆层），另做了一轮不在编号里的加固轮。
-下一个编号阶段是 **阶段 10（质量评估 + pose 进 gate）**。
+按 PLAN 编号已完成 **11 个阶段**（1–10 + 17 记忆层），另做了一轮不在编号里的加固轮。
+下一个编号阶段是 **阶段 11（身份一致性）**。
 
 | 已完成 | 内容 |
 |---|---|
@@ -26,13 +26,14 @@
 | 7 | 牙齿美白 + 眼白亮眼（FaceMesh 478 点 + 虹膜） |
 | 8 | 部件定位（BiSeNet 19 类）+ oneclick（每步 QC 通过才提交） |
 | 9 | 常驻池与队列：按评分预热、TTL 巡检、QC 独立快通道 |
+| 10 | 质量评估（MUSIQ 可选 + 手工分）+ 姿态接进门禁 |
 | 17 | 记忆层（三层记忆、pHash 指纹、n<3 只展示不推荐） |
 | 加固轮 | 修 6 个静默错误（多脸取错对象、断连产物悬空、并发交错等） |
 
-待做 **7 个**：10 质量评估+pose 进 gate → 11 身份一致性 →
+待做 **6 个**：11 身份一致性 →
 12 人脸修复 → 13 API 收口+rt CLI+undo → 14 终端向导 → 15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `78` 单测 + `16` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `123` 项。
+测试基线：Rust `78` 单测 + `18` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `131` 项。
 
 ## 目录结构
 
@@ -64,7 +65,7 @@ export RUSTUP_HOME="/home/lijinghai/DS Bot/.rustup"
 export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
-cargo test                                     # 78 单测 + 16 集成
+cargo test                                     # 78 单测 + 18 集成
 cd worker && ../.venv/bin/python -m unittest discover -s tests -t .
 
 # 起服务

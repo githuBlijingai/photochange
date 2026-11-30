@@ -302,6 +302,30 @@ class GateTest(unittest.TestCase):
         by_name = {c["name"]: c for c in got["checks"]}
         self.assertEqual(by_name["pose"]["status"], "warn")
 
+    def test_pose_from_landmarks_argument_is_used(self) -> None:
+        path = self.save(skin_texture(1024, 1024))
+        got = gate.evaluate(
+            path,
+            faces=[{"bbox": [400, 300, 200, 200]}],
+            pose={"yaw": 10.0, "roll": 4.0, "eye_open": 0.62},
+        )
+        by_name = {c["name"]: c for c in got["checks"]}
+        self.assertEqual(by_name["pose"]["status"], "pass", got)
+        self.assertEqual(by_name["pose"]["value"]["yaw"], 10.0)
+        self.assertEqual(by_name["eye_open"]["status"], "pass")
+        self.assertEqual(got["verdict"], "pass", got)
+
+    def test_closed_eyes_warn(self) -> None:
+        path = self.save(skin_texture(1024, 1024))
+        got = gate.evaluate(
+            path,
+            faces=[{"bbox": [400, 300, 200, 200]}],
+            pose={"yaw": 3.0, "roll": 1.0, "eye_open": 0.18},
+        )
+        by_name = {c["name"]: c for c in got["checks"]}
+        self.assertEqual(by_name["eye_open"]["status"], "warn", got)
+        self.assertEqual(got["verdict"], "warn")
+
     def test_pose_missing_is_skipped_not_failed(self) -> None:
         path = self.save(skin_texture(1024, 1024))
         got = gate.evaluate(path, faces=[{"bbox": [400, 300, 200, 200]}])

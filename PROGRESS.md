@@ -18,7 +18,7 @@
 | 7 | 牙齿美白 + 眼白亮眼 | ✅ | FaceMesh 478 点 + 虹膜（4.7MB ONNX，6.7ms/脸）；牙齿 mask 145px/嘴区 25.6%、L +6.35、b -1.08、ROI 外 0；眼白 L +3.25、a/b 漂移 <0.1、ROI 外 0；闭嘴样例 422 `no_teeth` 且 0 产物/0 配额；Python 107 项、Rust 75 单测 + 9 集成全过、0 warning；HTTP 冒烟含 `/pool` facemesh hot、undo 后 mask 保留 |
 | 8 | 定位 + oneclick | ✅ | `/parse`：BiSeNet 19 类 ONNX 53MB、0.223s；`smile_cc0` skin 26.6% / face 21.0% / hair 15.4% / neck 7.3% / lips 0.94%，落点图见 docs/11；`/oneclick` 默认 512→2048 自动超分 + 磨皮 0.7 + 美白 0.35，整条 212.1s、3 步全 pass（seam 1.0、roi 0、plaster 1.559）、`pointer 3`、只扣 1 次变更；`smile_cc0` strength=1.0 停在 whiten（color_shift 9.878、plaster 7.432，给 suggest）且指针留在磨皮、失败产物已删；无人脸 422 且 0 产物/0 配额；Python 119 项、Rust 78 单测 + 14 集成（9 + 5 HTTP）全过、0 warning |
 | 9 | 常驻池 + 队列 | ✅ | 预热改按评分挑前 3（`WHITEN_WARMUP=auto`，实测 `sr_swin2sr/retouch/retinaface`）；TTL 巡检任务 60s 一轮、队列忙时跳过，实测 `ttl_unloads 3` 且计数保留（retinaface 9 / retouch 19 / sr 14）；同模型并发只加载一次（`pool_reentry` 闸门 + 测试）；`/pool` 增 `queue_depth`、`fast_worker`、`stale` 兜底；**QC 快通道**：第二个 worker 跑 `/qc`、`/diff`、指纹，模型 worker 被占住 3s 时 `/qc` <2s 返回、实测 0.04s；Python 123 项、Rust 78 单测 + 16 集成全过、0 warning；细节见 docs/12 |
-| 10 | 质量评估 + FaceMesh | ⬜ | |
+| 10 | 质量评估 + pose 进 gate | ✅ | `/metrics/{id}` 接 MUSIQ（可选）+ 手工分：`face_test` 89.1 vs 高斯模糊 54.7；MUSIQ 装不上时 `degraded=true` + 原因 + `score_source=manual`；`/analyze` 用 FaceMesh 算 yaw/roll/eye_open 交给 gate（face_test 33.9°→warn、smile 眯眼 0.238→warn、retouch_example_1 -0.6°→pass），`landmarks.points=478`；检查类端点只占 checks（changes_used 0）；Python 131 项、Rust 78 单测 + 18 集成全过、0 warning；细节见 docs/13 |
 | 11 | 身份一致性 | ⬜ | |
 | 12 | 人脸修复（agent 决定） | ⬜ | |
 | 13 | HTTP API + rt CLI + undo | ⬜ | |

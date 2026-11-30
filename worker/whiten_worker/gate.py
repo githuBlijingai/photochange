@@ -51,6 +51,7 @@ def evaluate(
     image_path: str,
     faces: list[dict] | None = None,
     thresholds: dict | None = None,
+    pose: dict | None = None,
 ) -> dict:
     cfg = {**DEFAULTS, **(thresholds or {})}
     img = imread(image_path)
@@ -123,8 +124,8 @@ def evaluate(
     if not sharp_ok:
         warnings.append("人脸清晰度偏低，修复类操作可能写上不存在的细节")
 
-    # 姿态与开合：需要上游给测量值（FaceMesh 阶段 10 提供）
-    pose = face.get("pose") or {}
+    # 姿态与开合：优先用调用方传进来的 FaceMesh 结果，其次看人脸字典上的字段。
+    pose = pose or face.get("pose") or {}
     yaw = pose.get("yaw")
     roll = pose.get("roll")
     if yaw is None and roll is None:
@@ -145,7 +146,10 @@ def evaluate(
         if not pose_ok:
             warnings.append(f"人脸偏侧 {yaw:.0f}°，牙齿/眼白定位会偏")
 
-    eye_open = face.get("eye_open")
+    # 眼开合跟 pose 一起来自 FaceMesh；也允许直接挂在人脸字典上。
+    eye_open = pose.get("eye_open")
+    if eye_open is None:
+        eye_open = face.get("eye_open")
     if eye_open is None:
         checks.append(_check("eye_open", "skipped", hint="没有开合数据（FaceMesh 未接入）"))
     else:
