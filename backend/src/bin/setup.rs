@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use ureq::AgentBuilder;
+use whiten_backend::pi_runtime::{self, NODE_VERSION};
 
 type Res<T> = Result<T, String>;
 
@@ -25,10 +26,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 检查 Python 3.12 / Node >= 20 / cargo / 磁盘余量
+    /// 检查 Python 3.12 / Node / cargo / 磁盘余量
     Check,
     /// 建 .venv 并装依赖（优先 uv，回退 venv）
     Deps,
+    /// 安装项目内 Node + Pi（只写 .pi-runtime，不碰系统 Node）
+    Pi,
     /// 下载并校验全部模型权重
     Prefetch {
         #[arg(long)]
@@ -42,7 +45,7 @@ enum Cmd {
     Config,
     /// 确保服务健康后拉起 pi
     Launch,
-    /// check -> deps -> prefetch -> config
+    /// check -> deps -> pi -> prefetch -> config
     All,
 }
 
@@ -653,23 +656,30 @@ fn cmd_check(root: &Path) -> Res<()> {
         }
     }
 
-    let node_program = local_node(root)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "node".into());
-    match version_of(&node_program) {
-        Some(version) => {
-            if node_supports_pi(&version) {
-                println!("  ✅ Node {version}");
+    // Node 不再是硬失败：项目可以自己装一份，只写 .pi-runtime。
+    let local = pi_runtime::local_node(root);
+    let node_version = local
+        .as_ref()
+        .and_then(|p| version_of(&p.display().to_string()))
+        .or_else(|| version_of("node"));
+    match node_version {
+        Some(version) if node_supports_pi(&version) => {
+            let where_ = if local.is_some() {
+                "（项目内 .pi-runtime）"
             } else {
-                println!("  ❌ Node {version}（需要 >= 22.19，Pi 运行需要）");
-                println!("     升级：https://nodejs.org/en/download");
-                failures += 1;
-            }
+                ""
+            };
+            println!("  ✅ Node {version}{where_}");
+        }
+        Some(version) => {
+            println!(
+                "  ⚠️ Node {version}（不够 Pi 要求的 22.19；whiten-setup pi 会装项目内 Node {NODE_VERSION}，不影响系统 Node）"
+            );
         }
         None => {
-            println!("  ❌ 找不到 Node（需要 >= 22.19，Pi 运行需要）");
-            println!("     安装：https://nodejs.org/en/download");
-            failures += 1;
+            println!(
+                "  ⚠️ 找不到 Node（whiten-setup pi 会装项目内 Node {NODE_VERSION}，不影响系统 Node）"
+            );
         }
     }
 
@@ -832,65 +842,6 @@ fn health_state(port: u16) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 项目内自带的 Node：`whiten-setup` 用 `npm install --prefix .pi-runtime/pi`
-/// 装 Pi 时也把 Node 放在 `.pi-runtime/node`，不依赖系统 PATH。
-fn local_node(root: &Path) -> Option<PathBuf> {
-    let base = root.join(".pi-runtime").join("node");
-    let candidates = if cfg!(windows) {
-        vec![base.join("node.exe")]
-    } else {
-        vec![base.join("bin").join("node")]
-    };
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-/// Pi 的查找顺序：`PI_BIN` > 项目内 `.pi-runtime/pi/bin/pi` > PATH。
-/// 项目内优先，保证用的是这个仓库固定的版本，而不是系统里碰巧装的那份。
-fn find_pi(root: &Path) -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("PI_BIN") {
-        let p = PathBuf::from(raw.trim());
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let local = root.join(".pi-runtime").join("pi").join("bin");
-    let candidates = if cfg!(windows) {
-        vec![local.join("pi.cmd"), local.join("pi.exe")]
-    } else {
-        vec![local.join("pi")]
-    };
-    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
-        return Some(found);
-    }
-    let program = if cfg!(windows) { "pi.cmd" } else { "pi" };
-    if version_of(program).is_some() {
-        return Some(PathBuf::from(program));
-    }
-    None
-}
-
-/// 用项目内 Pi 时补两件事：npm 的 `pi` 是 `#!/usr/bin/env node`，要把自带 Node
-/// 放到 PATH 前面；默认 agent 目录在只读的 `~/.pi/agent`，改到项目内。
-fn pi_env(root: &Path, pi: &Path) -> Vec<(String, String)> {
-    let runtime = root.join(".pi-runtime");
-    let mut env = Vec::new();
-    if !pi.starts_with(&runtime) {
-        return env;
-    }
-    if let Some(node) = local_node(root) {
-        let bin_dir = node.parent().unwrap_or(root).display().to_string();
-        let old = std::env::var("PATH").unwrap_or_default();
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        env.push(("PATH".into(), format!("{bin_dir}{sep}{old}")));
-    }
-    if std::env::var_os("PI_CODING_AGENT_DIR").is_none() {
-        let agent = runtime.join("agent");
-        let _ = std::fs::create_dir_all(&agent);
-        env.push(("PI_CODING_AGENT_DIR".into(), agent.display().to_string()));
-    }
-    env
-}
-
 fn find_server(root: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) {
         "whiten-server.exe"
@@ -956,6 +907,10 @@ fn spawn_server(root: &Path, env_values: &BTreeMap<String, String>) -> Res<()> {
     Ok(())
 }
 
+fn cmd_pi(root: &Path) -> Res<()> {
+    pi_runtime::ensure(root).map(|_| ())
+}
+
 fn cmd_launch(root: &Path) -> Res<()> {
     let env_path = root.join(".env");
     if !env_path.is_file() {
@@ -1007,12 +962,17 @@ fn cmd_launch(root: &Path) -> Res<()> {
     }
     println!("服务已就绪：http://127.0.0.1:{port}");
 
-    let pi = find_pi(root).ok_or_else(|| {
-        "找不到 pi 命令。先装 Node 22.19+，再执行 \
-         npm install -g --ignore-scripts --prefix .pi-runtime/pi @earendil-works/pi-coding-agent；\
-         或用 PI_BIN 指定已有 pi"
-            .to_string()
-    })?;
+    let pi = match pi_runtime::find_pi(root) {
+        Some(pi) => pi,
+        None => {
+            println!(
+                "项目内还没有 Pi，先安装 Node {NODE_VERSION} + Pi（只写 .pi-runtime/，不碰系统 Node）……"
+            );
+            pi_runtime::ensure(root)?;
+            pi_runtime::find_pi(root)
+                .ok_or_else(|| "安装后仍找不到 pi，检查 .pi-runtime/pi/bin".to_string())?
+        }
+    };
     println!(
         "启动 pi（{}，工作目录 {}）……",
         pi.display(),
@@ -1025,7 +985,7 @@ fn cmd_launch(root: &Path) -> Res<()> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .env("WHITEN_SERVER", format!("http://127.0.0.1:{port}"));
-    for (key, value) in pi_env(root, &pi) {
+    for (key, value) in pi_runtime::pi_env(root, &pi) {
         command.env(key, value);
     }
     for (key, value) in &env_values {
@@ -1044,6 +1004,7 @@ fn cmd_launch(root: &Path) -> Res<()> {
 fn cmd_all(root: &Path) -> Res<()> {
     cmd_check(root)?;
     cmd_deps(root)?;
+    cmd_pi(root)?;
     cmd_prefetch(root, false, false, None)?;
     cmd_config(root)
 }
@@ -1059,6 +1020,7 @@ fn main() -> ExitCode {
             include_ground,
             only,
         } => cmd_prefetch(&root, check, include_ground, only.as_deref()),
+        Cmd::Pi => cmd_pi(&root),
         Cmd::Config => cmd_config(&root),
         Cmd::Launch => cmd_launch(&root),
         Cmd::All => cmd_all(&root),
@@ -1104,41 +1066,6 @@ mod tests {
             assert!(provider.base.starts_with("http"));
         }
         assert_eq!(PROVIDERS[0].key, "deepseek");
-    }
-
-    #[test]
-    fn finds_project_local_pi() {
-        let dir = tempfile::tempdir().unwrap();
-        let pi = dir
-            .path()
-            .join(".pi-runtime")
-            .join("pi")
-            .join("bin")
-            .join(if cfg!(windows) { "pi.cmd" } else { "pi" });
-        std::fs::create_dir_all(pi.parent().unwrap()).unwrap();
-        std::fs::write(&pi, b"stub").unwrap();
-        assert_eq!(find_pi(dir.path()).as_deref(), Some(pi.as_path()));
-    }
-
-    #[test]
-    fn local_pi_gets_node_path_and_agent_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let runtime = dir.path().join(".pi-runtime");
-        let node = if cfg!(windows) {
-            runtime.join("node").join("node.exe")
-        } else {
-            runtime.join("node").join("bin").join("node")
-        };
-        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
-        std::fs::write(&node, b"stub").unwrap();
-        let pi = runtime.join("pi").join("bin").join("pi");
-        std::fs::create_dir_all(pi.parent().unwrap()).unwrap();
-        std::fs::write(&pi, b"stub").unwrap();
-        let env = pi_env(dir.path(), &pi);
-        assert!(env.iter().any(|(k, _)| k == "PATH"));
-        assert!(env.iter().any(|(k, v)| {
-            k == "PI_CODING_AGENT_DIR" && v.ends_with("agent")
-        }));
     }
 
     #[test]

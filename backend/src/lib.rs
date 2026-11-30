@@ -8,6 +8,7 @@ pub mod config;
 pub mod error;
 pub mod guard;
 pub mod memory;
+pub mod pi_runtime;
 pub mod session;
 pub mod weights;
 pub mod worker;

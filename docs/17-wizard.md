@@ -10,12 +10,13 @@ PLAN 的验收：删 `.env` 重跑能完整引导；错误 Key 被拒绝且可�
 
 | 子命令 | 行为 |
 |---|---|
-| `check` | Python 3.12 / Node >= 20 / cargo / 磁盘余量，缺什么给安装指引；有硬失败退出 1 |
+| `check` | Python 3.12 / Node / cargo / 磁盘余量；Node 不够只警告（`pi` 会装项目内那份），其余硬失败退出 1 |
 | `deps` | 建 `.venv`（优先 uv，失败回退 `python -m venv`），再装 `worker/requirements.txt` |
+| `pi` | 自安装项目内 Node 26.13.1 + Pi 1.7.0（只写 `.pi-runtime/`，不碰系统 Node） |
 | `prefetch` | 调 `python -m whiten_worker.prefetch`；`--check` 只查、`--include-ground` 才拉开放词汇模型 |
 | `config` | 交互向导写 `.env`；已有 `.env` 时问保留/重配（重配先备份 `.env.bak`） |
 | `launch` | 确保服务 ready（没有就拉起），再启动 `pi` |
-| `all` | check → deps → prefetch → config |
+| `all` | check → deps → pi → prefetch → config |
 
 项目根由 `WHITEN_ROOT` 决定，缺省是当前目录。
 
@@ -108,7 +109,8 @@ API Key（输入不回显）: 正在校验 Key 与连通性…… 通过
    - **服务日志写 `sessions/server.log`**，不继承 setup 的 stdout——否则调用方用管道接输出时，
      管道会被服务进程一直占住（这是冒烟时踩到的坑）；
 4. 最多等 180s 到 `ready`；
-5. 找 `pi`，找不到就中文报错退出 1；找到就以项目根为 cwd 启动，并把 `.env` 注入环境变量。
+5. 找 `pi`：`PI_BIN` > `.pi-runtime` > PATH；都没有就自动跑一遍项目内安装；
+6. 以项目根为 cwd 启动，并把 `.env` 注入环境变量。
 
 证据：
 
@@ -157,13 +159,14 @@ Node 一项变成 `✅ v26.13.1`；本机磁盘因为多了这份运行时降到
 ## 7. 测试
 
 ```bash
-cd whiten && cargo test --bin whiten-setup          # 7 项
+cd whiten && cargo test --bin whiten-setup          # 5 项
 cd whiten/worker && ../.venv/bin/python -m unittest tests.test_prefetch -v  # 9 项
 ```
 
 覆盖：env 渲染/解析、Key 掩码、服务商表、超时/不可达分类、权重表唯一性、
 外部权重 URL+SHA、仓库权重存在、缺文件/大小不符、HF 缓存识别、`--check` 返回码（含 HF 缺失）、
-项目内 Pi 查找与 Node PATH/agent 注入、Node 22.19 阈值。
+项目内 Pi 查找与 Node PATH/agent 注入、Node 22.19 阈值；`lib` 侧另有 Node 包平台映射、
+tar.gz/zip 解压、SHA-256 校验、zip slip 防护共 7 项。
 
 ## 8. 未验证 / 边界
 
@@ -174,30 +177,52 @@ cd whiten/worker && ../.venv/bin/python -m unittest tests.test_prefetch -v  # 9 
 - 服务商默认模型会随各家 API 更新而变化；向导允许改 Base URL 与模型名，不靠默认值赌。
 - `all` 在系统 Node 18 时会被拦下；`.pi-runtime` 就位后 Node 一项会通过。
 
-## 9. 项目内 Pi 运行时（阶段 15 前置）
+## 9. 项目内 Node + Pi（自安装，不碰系统 Node）
 
-Node 26.13.1 与 Pi 1.7.0 装在 `.pi-runtime/`（已 gitignore，不入库）：
+用户要求：Node 26 和 Pi 只给这个项目用，自己装好，不和系统 Node 版本冲突。
+实现为 `whiten-setup pi`（`whiten-setup launch` 缺了也会自动补）：
+
+- 下载 Node 26.13.1 官方包（Linux/macOS `tar.gz`、Windows `zip`），先对
+  `SHASUMS256.txt` 校验 SHA-256，再解压到 `.pi-runtime/node/`；
+- 用 Node 自带的 npm 安装 `@earendil-works/pi-coding-agent` 到 `.pi-runtime/pi/`，
+  npm 缓存也放项目内（家目录可能只读）；
+- **不改系统 PATH、不装全局包**；只有 `pi` 子进程启动时临时前置
+  `.pi-runtime/node/bin`，并设 `PI_CODING_AGENT_DIR=.pi-runtime/agent`；
+- 官方源走 `ureq` 时 TLS 被拒（本机实测 nodejs.org 握手 `unexpected end of file`），
+  自动回退系统 `curl`；也可以直接换镜像：
+
+```bash
+# 国内镜像（Node 与 npm 都可换）
+NODE_MIRROR=https://npmmirror.com/mirrors/node \
+PI_NPM_REGISTRY=https://registry.npmmirror.com \
+  whiten-setup pi
+```
+
+目录：
 
 ```
 .pi-runtime/
-  node/    Node 26.13.1（npm 的 pi 是 #!/usr/bin/env node，必须用它）
-  pi/      npm 全局前缀，bin/pi + node_modules/@earendil-works/pi-coding-agent
-  agent/   PI_CODING_AGENT_DIR（本机 ~ 只读，默认 ~/.pi/agent 会 mkdir 失败）
+  node/       Node 26.13.1（版本号在 pi_runtime.rs 的 NODE_VERSION）
+  pi/         npm --prefix，bin/pi + node_modules/@earendil-works/pi-coding-agent
+  agent/      PI_CODING_AGENT_DIR
+  .npm-cache  项目内 npm 缓存
 ```
 
-`find_pi` 的查找顺序：`PI_BIN` > `.pi-runtime/pi/bin/pi` > PATH。项目内优先，保证用的是
-仓库固定的版本。用项目内 Pi 时会自动做两件事：
+实测（清空 `.pi-runtime` 后）：
 
-- 把 `.pi-runtime/node/bin` 前置到子进程 PATH；
-- 若外部没设 `PI_CODING_AGENT_DIR`，指向 `.pi-runtime/agent`。
+```
+$ whiten-setup pi
+下载 Node 26.13.1（linux-x64，约 63MB）……
+内置下载失败（…nodejs.org… TLS…），改用 curl 重试……
+校验 SHA-256……
+Node v26.13.1 已装到 …/.pi-runtime/node
+安装 Pi（@earendil-works/pi-coding-agent，npm）……
+added 123 packages in 30s
+Pi 1.7.0 已就绪（…/.pi-runtime/pi/bin/pi）
 
-安装（Node 22.19+ 已在 PATH 时）：
-
-```bash
-npm install -g --ignore-scripts --prefix .pi-runtime/pi @earendil-works/pi-coding-agent
-# 校验
-.pi-runtime/pi/bin/pi --version     # 1.7.0
+$ whiten-setup pi          # 第二次
+Node v26.13.1 已就绪
+Pi 1.7.0 已就绪
 ```
 
-`pi --help` 在没有 provider 时会先提示 `No models available`，这是正常的；模型登录/Key
-配置留阶段 15（PLAN 要求 Key 只进 `.env`，不进 `.pi`）。
+升级 Node/Pi 时改 `NODE_VERSION` / 重跑 `whiten-setup pi`；旧 `node/` 会被整体替换。

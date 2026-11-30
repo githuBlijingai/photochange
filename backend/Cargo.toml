@@ -38,6 +38,10 @@ clap.workspace = true
 ureq.workspace = true
 rpassword.workspace = true
 fs2.workspace = true
+flate2 = "1"
+sha2 = "0.10"
+tar = "0.4"
+zip = { version = "0.6", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile.workspace = true

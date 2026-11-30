@@ -36,7 +36,7 @@
 
 待做 **2 个**：15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `93` 单测（lib 84 + rt 2 + setup 7）+ `30` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
+测试基线：Rust `98` 单测（lib 91 + rt 2 + setup 5）+ `30` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
 
 ## 目录结构
 
@@ -68,7 +68,7 @@ export RUSTUP_HOME="/home/lijinghai/DS Bot/.rustup"
 export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
-cargo test                                     # 93 单测 + 30 集成
+cargo test                                     # 98 单测 + 30 集成
 cd worker && ../.venv/bin/python -m unittest discover -s tests -t .
 
 # 起服务
@@ -80,10 +80,10 @@ Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-pyth
 不入库，按 `worker/requirements.txt` 重建。
 
 首次部署也可以走向导：`cargo build` 后跑 `target/debug/whiten-setup all`
-（check → deps → prefetch → config），再用 `whiten-setup launch` 起服务并拉起 Pi。
-`whiten-setup check` 会拦下 Node < 22.19；`launch` 按 `PI_BIN` > 项目内 `.pi-runtime/` > PATH
-找 Pi，项目内那份自带 Node 26 + Pi 1.7.0（不入库），换机器按 [docs/17-wizard.md](docs/17-wizard.md)
-第 9 节安装。
+（check → deps → pi → prefetch → config），再用 `whiten-setup launch` 起服务并拉起 Pi。
+Node 26 + Pi 1.7.0 由 `whiten-setup pi` 自安装到项目内 `.pi-runtime/`（不入库），
+**不碰系统 Node、不改系统 PATH**；`launch` 发现没有会自动补装，细节见
+[docs/17-wizard.md](docs/17-wizard.md) 第 9 节。
 
 > **有 3 个权重超过 GitHub 单文件 100MB 上限，不在仓库里，但不用你手动下。**
 > `whiten-setup launch` 和直接起 `whiten-server` 首次都会自动下载 GPEN / MUSIQ / joint
@@ -146,7 +146,7 @@ Windows PowerShell 用 `Invoke-WebRequest -OutFile <路径> <URL>`，其余步�
 
 ## 协作
 
-- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-042，只追加不改写）。
+- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-043，只追加不改写）。
 - 每完成一个阶段：更新 `PROGRESS.md`（写具体命令与结果，不写"已验证"）、在对应 `docs/NN-*.md` 记决策与坑、
   有新拍板就追加 `decisions.md`。
 - 文档用中文，代码注释跟随现有风格。

@@ -416,3 +416,15 @@
   阈值从 >=20 改为 >=22.19（与 Pi 实际要求一致）。
 - 代价：多一份约 400MB 的运行时（不入库、换机器按文档重装）；换来的是 `launch` 一条命令
   可重复，不受系统 Node 与家目录权限影响。
+
+## D-043 Pi 运行时由项目自安装，官方源 + curl 回退
+
+- 背景：D-042 把 Node/Pi 放进 `.pi-runtime`，但换机器仍要人手动下载 Node、跑 npm；
+  用户要求"内置在项目里、它自己安装好、不和系统 Node 冲突"。
+- 决定：新增 `whiten-setup pi`，用 Rust 下载 Node 26.13.1 官方包（`SHASUMS256.txt`
+  校验 SHA-256）→ 解压到 `.pi-runtime/node` → 用自带 npm 装 Pi 到 `.pi-runtime/pi`；
+  `launch` 缺 Pi 时自动执行同一段。只写项目内目录，不改系统 PATH/PATH 全局包。
+  官方源在部分网络下 `ureq` TLS 握手失败，自动回退系统 `curl`；`NODE_MIRROR` /
+  `PI_NPM_REGISTRY` 可换镜像。`check` 的 Node 项改为警告，不再拦 `all`。
+- 代价：首次约 60MB 下载 + 400MB 落盘、npm 约 30s；换来的是换机器一条命令、
+  与系统 Node 完全隔离，且下载有官方校验。
