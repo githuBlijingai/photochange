@@ -6,7 +6,7 @@
 target/
 sessions/
 renders/
-memory/
+/memory/
 __pycache__/
 *.pyc
 *.log
