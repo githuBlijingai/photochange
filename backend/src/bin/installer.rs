@@ -199,8 +199,8 @@ fn register_uninstall(dir: &Path) -> Result<(), String> {
         )
         .map_err(|e| format!("写卸载注册表失败：{e}"))?;
     let icon = dir.join("whiten-setup.exe").display().to_string();
-    key.set_value("DisplayName", &APP_NAME).map_err(|e| e.to_string())?;
-    key.set_value("DisplayVersion", env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
+    key.set_value("DisplayName", &APP_NAME.to_string()).map_err(|e| e.to_string())?;
+    key.set_value("DisplayVersion", &env!("CARGO_PKG_VERSION").to_string()).map_err(|e| e.to_string())?;
     key.set_value("InstallLocation", &dir.display().to_string()).map_err(|e| e.to_string())?;
     key.set_value("DisplayIcon", &icon).map_err(|e| e.to_string())?;
     key.set_value(
