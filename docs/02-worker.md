@@ -28,14 +28,19 @@ whiten-server (Rust)
 
 超时按方法配：`init/upscale/oneclick` 3600s，其余 600s（`timeout_for`）。
 
+超时不是"只报错"：Rust 会**杀掉 worker 并重启**。Python 主循环是单线程
+`for line in sys.stdin`，旧任务不结束，后面的请求会全排在它后面一起超时；
+而且任务随时可能把文件写出来。torch 推理没法协作式中断，杀进程是唯一可靠的
+办法。超时主动重启不消耗"连续崩溃"预算（`deliberate_restart`）。
+
 ## Rust 侧的三条底线
 
 1. **脏 stdout 不能崩**：`parse_line` 返回 `Incoming::Malformed`，只 `warn!` 一行，
    继续读下一行。第三方库 `print` 到 stdout 是常态，不能靠"大家守规矩"。
 2. **子进程死了，挂起请求必须失败返回**：`on_child_exit` 把 pending 表整体 drain，
    统一回 `worker_closed`。否则调用方会一直等到超时。
-3. **最多重启 2 次**：超过就停在 `degraded`，把最后错误暴露在 `/health`，不再
-   无限重启掩盖问题。
+3. **最多连续重启 2 次**：超过就停在 `degraded`，把最后错误暴露在 `/health`，
+   不再无限重启掩盖问题。超时主动 kill 不计入这个预算（`deliberate_restart`）。
 
 ## Python 侧：stdout 劫持
 
@@ -131,7 +136,7 @@ cd worker && ../.venv/bin/python -m unittest discover -s tests -t .   # 11 项
 | `starts_and_reports_pool` | init 后 ready、device=cpu、预热 3 个、预算 4096 |
 | `unknown_method_returns_error_not_panic` | `unknown_method` / `not_implemented`，且状态仍是 ready |
 | `dirty_stdout_is_survivable` | 注入脏行后本次请求仍成功，后续请求正常 |
-| `timeout_returns_worker_timeout` | 120ms 超时返回 `worker_timeout`，worker 仍活着 |
+| `timeout_returns_worker_timeout` | 120ms 超时返回 `worker_timeout`，旧任务被杀、6s 内重启，`restarts` 不涨 |
 | `crash_is_restarted_and_pending_fail_closed` | 主动崩溃 → 挂起请求失败返回 → 4 秒内重启完成 |
 | `shutdown_then_request_fails_closed` | 关闭后请求失败返回，不悬挂 |
 

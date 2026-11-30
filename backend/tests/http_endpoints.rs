@@ -775,10 +775,39 @@ async fn undo_walks_back_and_still_exports() {
     let (status, body) = call(&state, "POST", &format!("/session/{id}/undo"), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["pointer"], 1, "{body}");
+    let brighten_id = body["artifacts"][0]["id"].as_str().unwrap().to_string();
     let (status, export) = call(&state, "POST", "/export", json!({ "image_id": id, "force": true })).await;
     assert_eq!(status, StatusCode::OK, "{export}");
     assert_eq!(export["pointer"], 1, "{export}");
     assert!(export["kind"].as_str().unwrap().contains("brighten"), "{export}");
+
+    // 退回 A 之后另起一版 C：父版本必须是 A，不能再 undo 回被放弃的 B。
+    let (status, session) = call(
+        &state,
+        "POST",
+        "/op",
+        json!({ "image_id": id, "op": "contrast", "strength": 0.2 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{session}");
+    let session = &session["session"];
+    assert_eq!(session["pointer"], 3, "{session}");
+    assert_eq!(session["undo_depth"], 2, "分支之后深度按父链算：{session}");
+    assert_eq!(
+        session["artifacts"][2]["parent_id"], brighten_id,
+        "新产物的父版本必须是 A：{session}"
+    );
+
+    let (status, body) = call(&state, "POST", &format!("/session/{id}/undo"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pointer"], 1, "undo 必须沿父链回到 A：{body}");
+    assert!(
+        body["undone_to"]
+            .as_str()
+            .unwrap()
+            .ends_with("01_brighten.png"),
+        "{body}"
+    );
 
     let (status, body) = call(&state, "POST", &format!("/session/{id}/undo"), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");

@@ -115,6 +115,8 @@ struct Inner {
     pending: Mutex<HashMap<String, oneshot::Sender<Reply>>>,
     child: Mutex<Option<Child>>,
     shutting_down: AtomicBool,
+    /// 本次退出是超时主动 kill，而不是崩溃；不占 `MAX_RESTARTS` 预算。
+    deliberate_restart: AtomicBool,
     restart_count: AtomicU32,
 }
 
@@ -248,7 +250,13 @@ impl Inner {
             return;
         }
 
-        let attempt = self.restart_count.fetch_add(1, Ordering::SeqCst) + 1;
+        let deliberate = self.deliberate_restart.swap(false, Ordering::SeqCst);
+        // 超时杀进程是我们自己做的，不该消耗"连续崩溃"预算；只有真崩溃才计数。
+        let attempt = if deliberate {
+            self.restart_count.load(Ordering::SeqCst)
+        } else {
+            self.restart_count.fetch_add(1, Ordering::SeqCst) + 1
+        };
         if attempt > MAX_RESTARTS {
             tracing::error!(attempts = attempt, "worker 连续退出，停止重启");
             self.set_state(
@@ -258,11 +266,13 @@ impl Inner {
             return;
         }
 
-        tracing::warn!(attempt, "worker 退出，准备重启");
-        self.set_state(
-            WorkerState::Degraded,
-            Some(format!("worker 异常退出，第 {attempt} 次重启")),
-        );
+        let why = if deliberate {
+            "worker 超时被杀，正在重启".to_string()
+        } else {
+            format!("worker 异常退出，第 {attempt} 次重启")
+        };
+        tracing::warn!(attempt, deliberate, "worker 退出，准备重启");
+        self.set_state(WorkerState::Degraded, Some(why));
 
         let me = self.clone();
         tokio::spawn(async move {
@@ -338,6 +348,7 @@ impl Worker {
             pending: Mutex::new(HashMap::new()),
             child: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
+            deliberate_restart: AtomicBool::new(false),
             restart_count: AtomicU32::new(0),
         });
         let worker = Self { inner };
@@ -375,6 +386,8 @@ impl Worker {
                         })
                         .unwrap_or_default();
                 }
+                // 这次 init 成功说明是"连续退出"的终点，重置计数；否则运行期
+                // 多次超时重启会累计到上限，把 worker 永久停在 degraded。
                 self.inner.set_state(WorkerState::Ready, None);
                 tracing::info!(
                     device = ?self.inner.status.lock().expect("status poisoned").device,
@@ -460,13 +473,33 @@ impl Worker {
                     .lock()
                     .expect("pending poisoned")
                     .remove(&id);
+                tracing::warn!(method, timeout = ?timeout, "worker 请求超时，强制重启");
+                // 只把 pending 删掉不够：Python 还在跑，worker 是单线程
+                // `for line in sys.stdin`，后面的请求会全排在它后面一起超时；
+                // 而且它随时可能把文件写出来。torch 跑起来没法协作式中断，
+                // 直接杀进程最干净。杀掉后 stdout EOF 会触发 on_child_exit 重启。
+                self.kill_worker().await;
                 Err(AppError::worker(
                     "worker_timeout",
-                    format!("worker 处理 {method} 超时（{}s）", timeout.as_secs()),
+                    format!("worker 处理 {method} 超时（{}s），已重启", timeout.as_secs()),
                     Some("检查 /health 与 worker 日志".into()),
                 ))
             }
         }
+    }
+
+    /// 超时专用：杀掉当前子进程，让 `on_child_exit` 走正常重启路径。
+    async fn kill_worker(&self) {
+        let child = self.inner.child.lock().expect("child poisoned").take();
+        let Some(mut child) = child else {
+            return;
+        };
+        self.inner.deliberate_restart.store(true, Ordering::SeqCst);
+        if let Err(err) = child.kill().await {
+            tracing::warn!(error = %err, "worker 超时后 kill 失败");
+        }
+        // 回收僵尸；stdout 读线程看到 EOF 后会 fail 掉其它挂起请求并重启。
+        let _ = child.wait().await;
     }
 
     /// 先礼后兵：发 shutdown，等 5 秒，再杀。

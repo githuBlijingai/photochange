@@ -524,6 +524,7 @@ mod tests {
 
     #[test]
     fn extracts_zip_with_top_dir() {
+        use std::io::Write;
         use zip::write::FileOptions;
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("node.zip");

@@ -163,7 +163,21 @@ async fn timeout_returns_worker_timeout() {
         .expect_err("应当超时");
     assert_eq!(err.code(), "worker_timeout");
 
-    // 超时之后 worker 还活着
+    // 超时后旧任务必须被真的停掉：worker 被杀并重启，等它回来。
+    let mut ready = false;
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if worker.request("ping", json!({})).await.is_ok() {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "超时杀进程后 worker 应在 6 秒内重启");
+    assert_eq!(worker.status().state, WorkerState::Ready);
+    assert_eq!(
+        worker.status().restarts, 0,
+        "超时主动重启不该消耗崩溃重启预算"
+    );
     let pong = worker.request("ping", json!({})).await.expect("ping 应成功");
     assert_eq!(pong["pong"], true);
 

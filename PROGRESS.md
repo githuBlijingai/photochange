@@ -162,6 +162,36 @@ backend/src/bin/setup.rs           无参默认 launch；.python 运行时；嵌
 .github/workflows/windows.yml      tag v* 发布 Release（安装器 + 完整包）
 ```
 
+## 增量：P0 并发与状态加固（docs/19）
+
+针对 `api.rs` / `session.rs` / `worker/mod.rs` 的 6 条并发审查，全部修复：
+
+| # | 问题 | 改法 |
+|---|---|---|
+| 01 | 超分期间 undo 会先成功、随后 commit 又把指针推回去 | undo 也拿 `op_lock`；任务在跑时 `try_lock` 失败回 409 |
+| 02 | A→B→undo→C 后再 undo 回到 B | `Artifact` 加 `id` / `parent_id`，undo 与参照图都沿父链 |
+| 03 | B 推理期间检查 A，QC 挂到 B | `attach_qc(Option<Uuid>, qc)` 按产物身份挂 |
+| 04 | QC 返回时切了版本会串图 | `/qc` 请求前快照产物 id，返回后按 id 保存 |
+| 05 | 超时只删 pending，旧任务继续占着单线程 worker | 超时杀进程，走 `on_child_exit` 重启；主动重启不计崩溃预算 |
+| 06 | 失败/重试复用同名暂存文件，迟到写覆盖新产物 | 产物写 `.part-<uuid>.png`、提交时原子改名；mask 名带 UUID |
+
+对外变化：undo 撞任务回 409；变更类响应的 `result.output` 改为最终路径；`meta.json`
+新增产物 `id` / `parent_id` / `current_artifact`，`undo_depth` 改为父链深度；mask 文件名
+带 UUID。细节见 `docs/19-p0-hardening.md`，决策 D-046/D-047。
+
+```
+backend/src/session.rs        Artifact id/parent_id、undo 父链、QC 按 id、临时文件
+backend/src/api.rs            undo 拿锁、QC 快照 id、result.output 改为最终路径
+backend/src/worker/mod.rs     超时杀进程重启、deliberate_restart 不计崩溃预算
+backend/tests/http_endpoints.rs       undo 分支断言（A→B→undo→C→undo 回 A）
+backend/tests/worker_integration.rs   超时后 6s 内重启、restarts 不涨
+docs/19-p0-hardening.md
+```
+
+验证（本机轻量跑法）：`cargo test --lib --bins` 105 项全过；`http_endpoints` 14 项
+（跳过 6 个重模型用例）+ `oneclick_gate_reject` 1 项全过；`worker_integration` 7 项
+（跳过 3 个重模型用例）全过，含超时杀进程重启。真模型用例按用户要求不在 4GB 本机跑。
+
 ## 阶段 13 交付物（API 收口 + CLI + undo）
 
 ```

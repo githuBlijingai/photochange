@@ -33,10 +33,11 @@
 | 14 | 终端向导（check/deps/prefetch/config/launch，Key 校验 + 0600） |
 | 17 | 记忆层（三层记忆、pHash 指纹、n<3 只展示不推荐） |
 | 加固轮 | 修 6 个静默错误（多脸取错对象、断连产物悬空、并发交错等） |
+| P0 加固 | undo 走父链、QC 按产物 id、超时杀 worker、暂存文件 UUID 化（docs/19） |
 
 待做 **2 个**：15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `101` 单测（lib 91 + rt 2 + setup 7 + installer 1）+ `30` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
+测试基线：Rust `105` 单测（lib 95 + rt 2 + setup 7 + installer 1）+ `30` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
 
 ## 目录结构
 

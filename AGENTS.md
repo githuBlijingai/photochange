@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-045，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-047，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -19,6 +19,8 @@
 - Python 侧启动即劫持 stdout（`protocol.py`），模型里随手 `print` 不会污染 JSONL 协议——这是故意的，别改。
 - Rust 侧 `std::sync::Mutex` 守卫绝不跨 `await`；会话级串行化用 `tokio::sync::Mutex`。
 - 产物回滚用 `PendingArtifact` Drop 守卫；算子失败必须退还配额（`refund_change` / `refund_upscale` / `refund_restore`）。
+- 产物身份用 `Artifact.id` / `parent_id`：undo 沿父链走，QC 按请求前记录的产物 id 挂，不要再按 `pointer` 推断历史。
+- worker 超时会杀进程重启（`deliberate_restart` 不计崩溃预算）；产物先写 UUID 临时文件、提交时原子改名，别直接写最终路径。
 - 未实现的端点返回 **501**（不是 404）；路径含 `..` 一律 **403**。
 
 ## 环境搭建（新机器）
@@ -62,7 +64,7 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 101 单测（lib 91 + rt 2 + setup 7 + installer 1）+ 30 集成（1 ignored）、0 warning；Python 159 项（1 skipped）。
+当前基线：Rust 105 单测（lib 95 + rt 2 + setup 7 + installer 1）+ 30 集成（1 ignored）、0 warning；Python 159 项（1 skipped）。
 
 ## 千万不要提交
 
@@ -83,7 +85,7 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 
 ## 当前状态与下一步
 
-- 已完成 15 个编号阶段（PLAN 1–14、17 记忆层）+ 一轮加固轮；阶段 15–16 待做。
+- 已完成 15 个编号阶段（PLAN 1–14、17 记忆层）+ 加固轮 + P0 并发加固（6 条，见 `docs/19-p0-hardening.md`）；阶段 15–16 待做。
 - 下一步：**阶段 15 Pi 接入 + 裁片自检闭环**。之后 16 端到端标定。
 - Windows 由 `.github/workflows/windows.yml` 构建：`whiten-installer.exe`（轻量安装器）+ `whiten-windows-x64.zip`（完整包）；tag `v*` 发 Release，push main 只出 artifact。Windows 运行时尚未实机验证。
 - 外部权重不再要求用户手动下：见 `docs/18-auto-weights.md`（launch 前台下、server 后台下，失败才给手动步骤）。

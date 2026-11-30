@@ -1,4 +1,4 @@
-# 进度总览（2026-11-30 00:15 快照）
+# 进度总览（2026-11-30 00:55 快照）
 
 > 这是某一时刻的**完整快照**，用于快速回答"走到哪了、还剩什么"。
 > 逐阶段的验收证据以 `../PROGRESS.md` 为准；设计细节在各阶段文档。本文件只在
@@ -13,7 +13,7 @@
 | 计划书 | `/home/lijinghai/DS Bot/whiten/PLAN.md`（v5.2，17 个阶段） |
 | 进度表 | `/home/lijinghai/DS Bot/whiten/PROGRESS.md` |
 | 开发记录 | `/home/lijinghai/DS Bot/whiten/docs/`（本目录） |
-| 决策记录 | `/home/lijinghai/DS Bot/whiten/docs/decisions.md`（D-001 ~ D-045） |
+| 决策记录 | `/home/lijinghai/DS Bot/whiten/docs/decisions.md`（D-001 ~ D-047） |
 | Rust 后端 | `backend/src/`：`api.rs`（HTTP）、`session.rs`（会话/undo）、`guard.rs`（白名单/配额）、`worker/`（子进程协议）、`weights.rs`（外部权重自动下载）、`memory/`（记忆层） |
 | Python worker | `worker/whiten_worker/`：`__main__.py`（JSONL 主循环）、`ops.py`、`whiten.py`、`teeth.py`、`landmarks.py`、`parse.py`、`qa.py`、`identity.py`、`restore.py`、`view.py`、`prefetch.py`、`qc.py`、`gate.py`、`models/` |
 | 模型权重 | `models/`（813MB，含 104MB MUSIQ、271MB GPEN；`models/hf/` Swin2SR 93MB） |
@@ -54,15 +54,16 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 | 14 | 终端向导 | `whiten-setup` 六子命令 + `prefetch` 9 项权重表；config 实测校验、`.env` 0600；launch 日志落 `sessions/server.log` | check 拦下 Node 18；deps `Checked 11 packages`；401→改 Key→通过；已有 .env 的 k/r/EOF；拉起服务 10s ready、缺 pi 报错；Rust 84+27、Python 159 |
 | 17 | 记忆层（提前做） | 三层记忆、pHash 指纹、n<3 经验只展示不推荐、原子写、库内无图 |
 | 加固轮 | 阶段 5 后按错误类型二轮排查 | 修 6 个静默错误：多脸取错对象、断连产物悬空、同会话并发交错、undo 后 mask 残留、tile 网格未落盘、尺寸变化仍逐像素比 |
+| P0 加固 | 并发审查的 6 条（4 P0 + 2 P1） | undo 沿父链（id/parent_id）、QC 按产物 id 挂、undo 拿 op_lock 撞任务 409、超时杀 worker 重启、暂存文件 UUID + 原子改名；见 `docs/19-p0-hardening.md` |
 
-另有增量（不计入阶段编号）：**外部权重首次启动自动下载**、**项目内 Pi 运行时**。`whiten-setup launch` 前台带进度、
+另有增量（不计入阶段编号）：**外部权重首次启动自动下载**、**项目内 Pi 运行时**、**P0 并发加固**。`whiten-setup launch` 前台带进度、
 `whiten-server` 后台下载，`/health.weights` 暴露状态，`/restore` 在下载中返回 503 带进度、
 失败才给 README 手动步骤；`WHITEN_AUTO_PREFETCH=off` 可关。细节见 `docs/18-auto-weights.md`。
 Pi 运行时与 launch 的查找顺序见 `docs/17-wizard.md` 第 9 节。
 
 当前测试基线：
 
-- Rust：`101` 单测（lib 91 + rt 2 + setup 7 + installer 1）+ `30` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
+- Rust：`105` 单测（lib 95 + rt 2 + setup 7 + installer 1）+ `30` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
 - Python：`159` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
 
 ## 3. 剩余：2 个编号阶段（15–16）

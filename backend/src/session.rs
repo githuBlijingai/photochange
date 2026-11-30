@@ -50,9 +50,15 @@ impl GateReport {
 /// 一个产物文件。
 #[derive(Debug, Clone)]
 pub struct Artifact {
+    /// 产物身份。QC / undo / 参照都按它找，不再靠"第几个"。
+    pub id: Uuid,
+    /// 父版本；`None` = 原图。undo 沿这条链走，而不是 `pointer - 1`。
+    pub parent_id: Option<Uuid>,
     pub seq: u32,
     pub kind: String,
     pub path: PathBuf,
+    /// 生成期间 worker 写入的临时文件；提交时原子改名为 `path`。
+    pub work: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub created_at: DateTime<Utc>,
@@ -65,8 +71,15 @@ pub struct Artifact {
 }
 
 impl Artifact {
+    /// worker 该写的路径：暂存期是临时文件，提交后就是最终文件。
+    pub fn work_path(&self) -> &Path {
+        self.work.as_deref().unwrap_or(&self.path)
+    }
+
     fn to_json(&self) -> serde_json::Value {
         json!({
+            "id": self.id.to_string(),
+            "parent_id": self.parent_id.map(|id| id.to_string()),
             "seq": self.seq,
             "kind": self.kind,
             "path": self.path.display().to_string(),
@@ -174,14 +187,25 @@ impl Session {
         }
     }
 
-    /// 参照图（上一版产物或原图）的尺寸。
+    /// 参照图（父版本产物或原图）的尺寸。
     pub fn reference_dims(&self) -> (u32, u32) {
-        if self.pointer > 1 {
-            let prev = &self.artifacts[self.pointer - 2];
-            (prev.width, prev.height)
-        } else {
-            (self.width, self.height)
+        match self.reference_artifact() {
+            Some(prev) => (prev.width, prev.height),
+            None => (self.width, self.height),
         }
+    }
+
+    /// 当前产物的父版本；`None` 表示父版本就是原图。
+    pub fn reference_artifact(&self) -> Option<&Artifact> {
+        let parent = self.current_artifact()?.parent_id?;
+        self.artifacts.iter().find(|a| a.id == parent)
+    }
+
+    /// 参照图路径：父版本产物，没有父版本就是原图。
+    pub fn reference_path(&self) -> PathBuf {
+        self.reference_artifact()
+            .map(|a| a.path.clone())
+            .unwrap_or_else(|| self.original.clone())
     }
 
     /// 参照图能不能拿来逐像素比较。
@@ -217,17 +241,25 @@ impl Session {
                 "已有正在生成的产物，同一会话的变更必须串行",
             ));
         }
-        let seq = self.artifacts.len() as u32 + 1;
+        let seq = self.artifacts.iter().map(|a| a.seq).max().unwrap_or(0) + 1;
+        let id = Uuid::new_v4();
+        let parent_id = self.current_artifact().map(|a| a.id);
         let name = format!("{seq:02}_{kind}.png");
         let path = self.artifact_dir().join(name);
-        // 上次崩溃/断连可能留下同名半成品：先清掉，别让它冒充已完成产物。
+        // 上次崩溃可能留下同名半成品：先清掉，别让它冒充已完成产物。
         if path.exists() {
             let _ = fs::remove_file(&path);
         }
+        // 每轮生成各写各的临时文件：失败/超时/断连后重试不会覆盖同一路径，
+        // 迟到的 worker 也只能写到自己那份临时文件里。
+        let work = self.artifact_dir().join(format!(".part-{id}.png"));
         let artifact = Artifact {
+            id,
+            parent_id,
             seq,
             kind: kind.to_string(),
             path,
+            work: Some(work),
             width,
             height,
             created_at: Utc::now(),
@@ -238,6 +270,12 @@ impl Session {
         };
         self.staging = Some(artifact.clone());
         Ok(artifact)
+    }
+
+    /// 这一步掩膜文件该写哪：序号前缀留给 undo 清理，唯一后缀防止两轮写到同一文件。
+    pub fn mask_work_path(&self, artifact: &Artifact, suffix: &str) -> PathBuf {
+        self.masks_dir()
+            .join(format!("{:02}_{}_{}.png", artifact.seq, artifact.id, suffix))
     }
 
     /// 正在生成的产物（没有就是 None）。QC 结论、掩膜都先挂到它身上。
@@ -253,27 +291,46 @@ impl Session {
         }
     }
 
-    /// 提交暂存产物：追加进 `artifacts` 并移动指针。
+    /// 提交暂存产物：临时文件原子改名为正式名，追加进 `artifacts` 并移动指针。
     /// **只有生成与校验都通过后才该调用**。
     pub fn commit_artifact(&mut self) -> Option<Artifact> {
-        let artifact = self.staging.take()?;
+        let mut artifact = self.staging.take()?;
+        if let Some(work) = artifact.work.take() {
+            if work.exists() {
+                // Windows 的 rename 不覆盖已有文件；同名旧文件是上次崩溃的残留。
+                if artifact.path.exists() {
+                    let _ = fs::remove_file(&artifact.path);
+                }
+                if fs::rename(&work, &artifact.path).is_err() {
+                    // 改名失败（被占用/跨盘）就保留临时名，至少文件还在、状态一致。
+                    artifact.path = work;
+                }
+            }
+        }
         self.artifacts.push(artifact.clone());
         self.pointer = self.artifacts.len();
         Some(artifact)
     }
 
-    /// 放弃暂存产物：删掉它的文件和掩膜，指针原地不动。
+    /// 放弃暂存产物：删掉它的临时文件、正式路径残留和掩膜，指针原地不动。
     pub fn discard_staging(&mut self) -> Option<PathBuf> {
         let artifact = self.staging.take()?;
+        if let Some(work) = artifact.work.as_ref() {
+            let _ = fs::remove_file(work);
+        }
         let _ = fs::remove_file(&artifact.path);
         if let Some(mask) = artifact.mask.as_ref() {
             let _ = fs::remove_file(mask);
         }
-        // mask 文件名带产物序号，worker 也可能写完 mask 却没写产物。
-        let mask = self
-            .masks_dir()
-            .join(format!("{:02}_{}.png", artifact.seq, artifact.kind));
-        let _ = fs::remove_file(mask);
+        // worker 可能写完 mask、请求却在 set_mask 之前就失败了；按序号前缀兜底清。
+        let prefix = format!("{:02}_", artifact.seq);
+        if let Ok(entries) = fs::read_dir(self.masks_dir()) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
         Some(artifact.path)
     }
 
@@ -313,29 +370,48 @@ impl Session {
             .filter(|p| p.exists())
     }
 
-    /// 把一次 QC 结果挂到这一步的产物上：暂存期挂暂存产物，
-    /// 否则挂当前产物；还没有产物（还在原图）时挂到会话级。
-    pub fn attach_qc(&mut self, qc: serde_json::Value) {
-        if self.staging.is_none() && self.pointer == 0 {
+    /// 把一次 QC 结果挂到**指定产物**上；`None` 表示原图。
+    ///
+    /// 不按"当前指针"挂：请求发出后用户可能已经 undo 或换了版本，回来时必须
+    /// 落到当时那张图上，否则报告会串到另一版。
+    pub fn attach_qc(&mut self, artifact_id: Option<Uuid>, qc: serde_json::Value) {
+        let Some(id) = artifact_id else {
             self.last_qc = Some(qc);
             return;
+        };
+        if let Some(artifact) = self.staging.as_mut() {
+            if artifact.id == id {
+                artifact.qc = Some(qc);
+                return;
+            }
         }
-        if let Some(artifact) = self.target_mut() {
+        if let Some(artifact) = self.artifacts.iter_mut().find(|a| a.id == id) {
             artifact.qc = Some(qc);
         }
     }
 
-    /// 回退一步。只动指针，不删产物。
+    /// 回退一步：沿 `parent_id` 走，不按 `pointer - 1`。
     ///
-    /// mask 是"这一步"的派生物，文件名带产物序号（`03_whiten.png`）。回退时只删
-    /// 序号大于新指针的 mask，保留目标产物自己的那一张——否则回退后再跑 QC 会拿
-    /// 不到 mask，把整张图都当成 ROI，报出几十万像素"越界"。
+    /// 只动指针，不删产物。mask 是"这一步"的派生物，文件名带产物序号
+    /// （`03_<uuid>_whiten.png`）。回退时只删序号大于目标产物的 mask，保留目标
+    /// 产物自己的那一张——否则回退后再跑 QC 会拿不到 mask，把整张图都当成 ROI。
     pub fn undo(&mut self) -> AppResult<PathBuf> {
-        if self.pointer == 0 {
-            return Err(AppError::conflict("已经在初始版本，没有可回退的产物"));
-        }
-        self.pointer -= 1;
-        let keep = self.pointer as u32;
+        let current = self
+            .current_artifact()
+            .ok_or_else(|| AppError::conflict("已经在初始版本，没有可回退的产物"))?;
+        let parent_id = current.parent_id;
+        let (pointer, keep_seq) = match parent_id {
+            Some(pid) => {
+                let index = self
+                    .artifacts
+                    .iter()
+                    .position(|a| a.id == pid)
+                    .ok_or_else(|| AppError::conflict("父版本已不在历史里，无法回退"))?;
+                (index + 1, self.artifacts[index].seq)
+            }
+            None => (0, 0),
+        };
+        self.pointer = pointer;
         if let Ok(entries) = fs::read_dir(self.masks_dir()) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -345,7 +421,7 @@ impl Session {
                     .and_then(|name| name.split('_').next())
                     .and_then(|head| head.parse::<u32>().ok());
                 match seq {
-                    Some(seq) if seq <= keep => {}
+                    Some(seq) if seq <= keep_seq => {}
                     // 解析不出序号的（旧格式 skin.png）无法确认归属，一并清掉。
                     _ => {
                         let _ = fs::remove_file(&path);
@@ -354,11 +430,24 @@ impl Session {
             }
         }
         for artifact in self.artifacts.iter_mut() {
-            if artifact.seq > keep {
+            if artifact.seq > keep_seq {
                 artifact.mask = None;
             }
         }
         Ok(self.current_path())
+    }
+
+    /// 从当前产物沿父链走到原图的步数（分支之后 `pointer` 不再是深度）。
+    pub fn depth(&self) -> usize {
+        let mut depth = 0;
+        let mut cursor = self.current_artifact();
+        while let Some(artifact) = cursor {
+            depth += 1;
+            cursor = artifact
+                .parent_id
+                .and_then(|pid| self.artifacts.iter().find(|a| a.id == pid));
+        }
+        depth
     }
 
     /// 几何算子会改画布：清空 masks、裁片与全部产物，回到原图。
@@ -420,11 +509,12 @@ impl Session {
             "gate": self.gate,
             "pointer": self.pointer,
             "current": self.current_path().display().to_string(),
+            "current_artifact": self.current_artifact().map(|a| a.id.to_string()),
             // 推理中的产物：客户端据此区分"正在生成"和"已完成"，
             // `current` 始终是上一次成功的图。
             "staging": self.staging.as_ref().map(Artifact::to_json),
             "artifacts": self.artifacts.iter().map(Artifact::to_json).collect::<Vec<_>>(),
-            "undo_depth": self.pointer,
+            "undo_depth": self.depth(),
             "last_qc": self.last_qc,
             "quota": self.quota.snapshot(),
             "created_at": self.created_at.to_rfc3339(),
@@ -713,6 +803,83 @@ mod tests {
         assert_eq!(s.undo().unwrap_err().code(), "conflict");
         // undo 不删文件
         assert_eq!(s.artifacts.len(), 2);
+    }
+
+    #[test]
+    fn undo_after_new_artifact_returns_parent_not_previous_row() {
+        let (dir, cfg) = test_config();
+        let mut s = make_session(&cfg, dir.path());
+        let a = done(&mut s, "retouch", 2048, 1365, None).unwrap();
+        let b = done(&mut s, "whiten", 2048, 1365, None).unwrap();
+        assert_eq!(s.undo().unwrap(), a.path, "先退回 A");
+
+        // A 之后另起一版 C：父版本必须是 A，不是被放弃的 B。
+        let c = done(&mut s, "brighten", 2048, 1365, None).unwrap();
+        assert_eq!(c.parent_id, Some(a.id));
+        assert_eq!(s.depth(), 2);
+        assert_eq!(
+            s.undo().unwrap(),
+            a.path,
+            "C 的父版本是 A，不能按 artifacts[pointer-2] 退到 B({})",
+            b.path.display()
+        );
+        assert_eq!(s.undo().unwrap(), s.original);
+    }
+
+    #[test]
+    fn qc_attaches_to_the_artifact_it_was_computed_on() {
+        let (dir, cfg) = test_config();
+        let mut s = make_session(&cfg, dir.path());
+        let a = done(&mut s, "retouch", 100, 100, None).unwrap();
+        let staging = s.begin_artifact("upscale", 0, 0, None).unwrap();
+
+        s.attach_qc(Some(a.id), serde_json::json!({"round": 1}));
+        assert_eq!(s.artifacts[0].qc.as_ref().unwrap()["round"], 1);
+        assert!(
+            s.staging_artifact().unwrap().qc.is_none(),
+            "QC 不能因为当前有暂存产物就挂到它身上"
+        );
+
+        s.attach_qc(Some(staging.id), serde_json::json!({"round": 2}));
+        assert_eq!(s.staging_artifact().unwrap().qc.as_ref().unwrap()["round"], 2);
+        assert_eq!(s.artifacts[0].qc.as_ref().unwrap()["round"], 1);
+    }
+
+    #[test]
+    fn commit_renames_work_file_to_final_name() {
+        let (dir, cfg) = test_config();
+        let mut s = make_session(&cfg, dir.path());
+        let staging = s.begin_artifact("whiten", 10, 10, None).unwrap();
+        assert_ne!(
+            staging.work_path(),
+            staging.path,
+            "暂存期 worker 应该写临时文件"
+        );
+        fs::write(staging.work_path(), b"pixels").unwrap();
+
+        let committed = s.commit_artifact().unwrap();
+        assert_eq!(committed.path, staging.path);
+        assert!(staging.path.exists(), "提交后正式文件必须在");
+        assert!(!staging.work_path().exists(), "临时文件必须被移走，不能留半成品");
+    }
+
+    #[test]
+    fn mask_work_path_is_unique_per_attempt() {
+        let (dir, cfg) = test_config();
+        let mut s = make_session(&cfg, dir.path());
+        let first = s.begin_artifact("whiten", 0, 0, None).unwrap();
+        let mask1 = s.mask_work_path(&first, "skin");
+        assert!(mask1
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("01_"));
+        s.discard_staging();
+
+        // 失败重试还是 seq 1，但掩膜路径不能复用，否则迟到的写会覆盖这一轮。
+        let second = s.begin_artifact("whiten", 0, 0, None).unwrap();
+        let mask2 = s.mask_work_path(&second, "skin");
+        assert_ne!(mask1, mask2);
     }
 
     #[test]

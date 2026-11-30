@@ -303,6 +303,15 @@ async fn undo(
     AxumPath(id): AxumPath<String>,
 ) -> AppResult<Json<Value>> {
     let session = state.sessions.get(&id)?;
+    // undo 也改指针，必须和变更类请求排同一把锁；任务跑着时直接 409，
+    // 不然 undo 会先成功、随后 commit 又把指针推回去。
+    let op_lock = {
+        let guard = session.lock().expect("session mutex poisoned");
+        guard.op_lock()
+    };
+    let _permit = op_lock
+        .try_lock()
+        .map_err(|_| AppError::conflict("有任务正在执行，稍后再回退"))?;
     let mut guard = session.lock().expect("session mutex poisoned");
     let current = guard.undo()?;
     guard.save_meta()?;
@@ -432,7 +441,7 @@ async fn upscale(
         guard.quota.spend_upscale()?;
         let input = guard.current_path();
         let artifact = guard.begin_artifact("upscale", 0, 0, Some("4x 超分".to_string()))?;
-        (input, artifact.path)
+        (input, artifact.work_path().to_path_buf())
     };
 
     let mut params = json!({
@@ -450,7 +459,7 @@ async fn upscale(
     }
 
     match worker.request("upscale", params).await {
-        Ok(result) => {
+        Ok(mut result) => {
             let width = result.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
             let height = result.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
             let view = {
@@ -460,6 +469,8 @@ async fn upscale(
                     guard.set_boundaries(tiles.clone());
                 }
                 guard.commit_artifact();
+                // worker 写的是临时文件；提交后告诉调用方真实产物路径。
+                result["output"] = json!(guard.current_path().display().to_string());
                 guard.save_meta()?;
                 guard.to_json()
             };
@@ -607,10 +618,8 @@ async fn retouch(
         guard.quota.spend_change(Op::Smooth)?;
         let input = guard.current_path();
         let artifact = guard.begin_artifact("retouch", 0, 0, Some(format!("磨皮 degree={degree}")))?;
-        let mask = guard
-            .masks_dir()
-            .join(format!("{:02}_skin.png", artifact.seq));
-        (input, artifact.path, mask)
+        let mask = guard.mask_work_path(&artifact, "skin");
+        (input, artifact.work_path().to_path_buf(), mask)
     };
 
     let mut params = json!({
@@ -624,7 +633,7 @@ async fn retouch(
     }
 
     match worker.request("retouch", params).await {
-        Ok(result) => {
+        Ok(mut result) => {
             let width = result.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
             let height = result.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
             let faces = result.get("faces").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -639,6 +648,7 @@ async fn retouch(
                     guard.faces_data = Some(given.clone());
                 }
                 guard.commit_artifact();
+                result["output"] = json!(guard.current_path().display().to_string());
                 guard.save_meta()?;
                 guard.to_json()
             };
@@ -748,10 +758,8 @@ async fn whiten(State(state): State<AppState>, Json(req): Json<WhitenReq>) -> Ap
             0,
             Some(format!("美白 strength={strength:.2} region={}", region.as_str())),
         )?;
-        let mask = guard
-            .masks_dir()
-            .join(format!("{:02}_skin.png", artifact.seq));
-        (input, artifact.path, mask)
+        let mask = guard.mask_work_path(&artifact, "skin");
+        (input, artifact.work_path().to_path_buf(), mask)
     };
 
     let mut params = json!({
@@ -773,7 +781,8 @@ async fn whiten(State(state): State<AppState>, Json(req): Json<WhitenReq>) -> Ap
             if let Some(qc) = auto_qc(&qc_worker, &output, &input, &mask_path, faces).await {
                 result["qc"] = qc.clone();
                 let mut guard = session.lock().expect("session mutex poisoned");
-                guard.attach_qc(qc);
+                let target = guard.staging_artifact().map(|a| a.id);
+                guard.attach_qc(target, qc);
             }
             let width = result.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
             let height = result.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -788,6 +797,7 @@ async fn whiten(State(state): State<AppState>, Json(req): Json<WhitenReq>) -> Ap
                     }
                 }
                 guard.commit_artifact();
+                result["output"] = json!(guard.current_path().display().to_string());
                 guard.save_meta()?;
                 guard.to_json()
             };
@@ -910,10 +920,8 @@ async fn apply_op(
                 region.as_str()
             )),
         )?;
-        let mask = guard
-            .masks_dir()
-            .join(format!("{:02}_{}.png", artifact.seq, op.as_str()));
-        (input, artifact.path, mask)
+        let mask = guard.mask_work_path(&artifact, op.as_str());
+        (input, artifact.work_path().to_path_buf(), mask)
     };
 
     let mut params = json!({
@@ -942,7 +950,8 @@ async fn apply_op(
             if let Some(qc) = auto_qc(&qc_worker, &output, &input, &mask_path, faces).await {
                 result["qc"] = qc.clone();
                 let mut guard = session.lock().expect("session mutex poisoned");
-                guard.attach_qc(qc);
+                let target = guard.staging_artifact().map(|a| a.id);
+                guard.attach_qc(target, qc);
             }
             let width = result.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
             let height = result.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -957,6 +966,7 @@ async fn apply_op(
                     }
                 }
                 guard.commit_artifact();
+                result["output"] = json!(guard.current_path().display().to_string());
                 guard.save_meta()?;
                 guard.to_json()
             };
@@ -1095,10 +1105,8 @@ async fn restore_face(
             0,
             Some(format!("GPEN strength={strength:.2} reason={reason}")),
         )?;
-        let mask = guard
-            .masks_dir()
-            .join(format!("{:02}_restore.png", artifact.seq));
-        (input, artifact.path, mask)
+        let mask = guard.mask_work_path(&artifact, "restore");
+        (input, artifact.work_path().to_path_buf(), mask)
     };
 
     let mut params = json!({
@@ -1112,7 +1120,7 @@ async fn restore_face(
     }
 
     match worker.request("restore", params).await {
-        Ok(result) => {
+        Ok(mut result) => {
             // 强制复检：拿**原图**当身份参照，比"相对上一版"更严。
             let post = worker
                 .request(
@@ -1178,6 +1186,7 @@ async fn restore_face(
                 guard.finish_artifact(width, height);
                 guard.set_mask(mask_path);
                 guard.commit_artifact();
+                result["output"] = json!(guard.current_path().display().to_string());
                 guard.save_meta()?;
                 guard.to_json()
             };
@@ -1230,25 +1239,25 @@ async fn session_qc(
     let session = state.sessions.get(&id)?;
 
     // 锁必须在 await 之前释放：std Mutex 跨 await 在单线程 runtime 下会死锁。
-    let (image, reference, mask, boundaries, faces) = {
+    let (image, reference, mask, boundaries, faces, target) = {
         let mut guard = session.lock().expect("session mutex poisoned");
         guard.quota.spend_check()?;
         let current = guard.current_path();
+        // 请求发出前记下产物身份：QC 跑完时用户可能已经 undo 或换了一版。
+        let target = guard.current_artifact().map(|a| a.id);
         let boundaries = guard.current_boundaries();
         // 尺寸变了（例如超分）就**不传参照**：那些检查直接缺席，
         // 而不是拿图和自己比——那会静默报出"完美分数"，比误报更糟。
         let reference = if !guard.reference_is_comparable() {
             None
-        } else if guard.pointer > 1 {
-            Some(guard.artifacts[guard.pointer - 2].path.clone())
         } else {
-            Some(guard.original.clone())
+            Some(guard.reference_path())
         };
         // mask 是"这一步"的派生物，跟着产物走；undo 会删掉更新的 mask。
         let mask = guard.current_mask();
         // 假面检查需要人脸框；会话里存着最近一次检测结果。
         let faces = guard.faces_data.clone();
-        (current, reference, mask, boundaries, faces)
+        (current, reference, mask, boundaries, faces, target)
     };
 
     let result = worker
@@ -1266,7 +1275,7 @@ async fn session_qc(
 
     {
         let mut guard = session.lock().expect("session mutex poisoned");
-        guard.attach_qc(result.clone());
+        guard.attach_qc(target, result.clone());
         guard.save_meta()?;
     }
 
@@ -1446,10 +1455,8 @@ async fn run_staged(
         let mut guard = session.lock().expect("session mutex poisoned");
         let input = guard.current_path();
         let artifact = guard.begin_artifact(kind, 0, 0, Some(reason))?;
-        let mask = guard
-            .masks_dir()
-            .join(format!("{:02}_{}.png", artifact.seq, kind));
-        (input, artifact.path, mask)
+        let mask = guard.mask_work_path(&artifact, kind);
+        (input, artifact.work_path().to_path_buf(), mask)
     };
     params["input"] = json!(input.display().to_string());
     params["output"] = json!(output.display().to_string());
@@ -1488,7 +1495,8 @@ async fn run_staged(
         guard.finish_artifact(width, height);
         if passed {
             if let Some(qc) = qc.as_ref() {
-                guard.attach_qc(qc.clone());
+                let target = guard.staging_artifact().map(|a| a.id);
+                guard.attach_qc(target, qc.clone());
             }
             if uses_mask {
                 guard.set_mask(mask_path.clone());

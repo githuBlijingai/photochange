@@ -451,3 +451,27 @@
   首次启动缺 Python 3.12 时下载项目内 embeddable Python，不碰系统运行时。
 - 代价：安装时需要约 330MB 下载；换来的是标准 Windows 安装体验，安装器本身很小，
   Python/Pi/大权重仍按需下载。
+
+## D-046 产物用 id/parent_id 标识，undo 沿父链，QC 按产物身份挂
+
+- 背景：审查发现 undo 只做 `pointer -= 1`。A→B→undo→C 之后再 undo 会回到 B；
+  B 推理期间检查 A，QC 报告会挂到 B；QC 返回时切了版本也会串图。
+- 决定：`Artifact` 增加 `id`（UUID）和 `parent_id`（None = 原图）。undo 沿
+  `parent_id` 找父版本，参照图也按父版本取；`pointer` 保留为当前产物下标以兼容
+  既有 JSON/rt，`undo_depth` 改为父链深度。QC 统一走
+  `attach_qc(Option<Uuid>, qc)`：`/qc` 在请求前快照产物 id，返回后按 id 落；
+  算子内自动 QC 用 staging 的 id，不再按"当前"。
+- 代价：放弃的分支仍留在 `artifacts` 里（不可达、不删文件），meta 字段多两个；
+  换来的是 undo 语义确定、QC 不会串图。
+
+## D-047 worker 超时直接杀进程重启；产物先写 UUID 临时文件再原子改名
+
+- 背景：超时只删 pending，Python 仍在跑；主循环是单线程 `for line in sys.stdin`，
+  旧任务不结束，后续请求会排队一起超时。暂存文件名由 seq+kind 决定，失败重试
+  复用同名文件，迟到写可能覆盖新一轮产物。
+- 决定：超时后 `kill` 子进程并走正常重启（`deliberate_restart` 不消耗
+  `MAX_RESTARTS` 的崩溃预算）。每个产物先写 `artifacts/.part-<uuid>.png`，提交时
+  rename 成 `{seq:02}_{kind}.png`；mask 文件名也带 UUID。`discard_staging` 与
+  `PendingArtifact` 只清自己那份临时文件。
+- 代价：超时会让 worker 短暂不可用（约 1–3s 重启），迟到响应只能丢弃；换来的是
+  旧任务不能继续占着 worker，也不能覆盖新产物。
