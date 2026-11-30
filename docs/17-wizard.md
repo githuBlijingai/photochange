@@ -226,3 +226,11 @@ Pi 1.7.0 已就绪
 ```
 
 升级 Node/Pi 时改 `NODE_VERSION` / 重跑 `whiten-setup pi`；旧 `node/` 会被整体替换。
+
+手动运行要带上自带 Node（npm 的 `pi` 是 `#!/usr/bin/env node`，直接跑会用系统 Node）：
+
+```bash
+PATH="$PWD/.pi-runtime/node/bin:$PATH" .pi-runtime/pi/bin/pi
+```
+
+`whiten-setup launch` 会自动做这一步，所以正常入口不用管 PATH。

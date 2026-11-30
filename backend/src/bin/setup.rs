@@ -908,7 +908,18 @@ fn spawn_server(root: &Path, env_values: &BTreeMap<String, String>) -> Res<()> {
 }
 
 fn cmd_pi(root: &Path) -> Res<()> {
-    pi_runtime::ensure(root).map(|_| ())
+    pi_runtime::ensure(root)?;
+    if let Some(node) = pi_runtime::local_node(root) {
+        if let Some(bin) = node.parent() {
+            println!(
+                "提示：手动运行用 PATH=\"{}:$PATH\" {}",
+                bin.display(),
+                pi_runtime::pi_prefix(root).join("bin").join("pi").display()
+            );
+            println!("      whiten-setup launch 会自动处理，不需要手动设 PATH。");
+        }
+    }
+    Ok(())
 }
 
 fn cmd_launch(root: &Path) -> Res<()> {
