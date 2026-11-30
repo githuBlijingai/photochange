@@ -389,3 +389,17 @@
   stdin 置空，不再继承终端管道。
 - 代价：多一次网络校验（约 1s）才能写完配置；换来的是坏 Key 不会落盘，
   自动化调用 `launch` 也不会卡在管道上。管道 EOF 现在明确报错退出，不再按默认值死循环。
+
+## D-041 外部权重首次启动自动下载，失败才提示手动
+
+- 背景：D-039 之后三个外部权重（GPEN 271MB / MUSIQ 104MB / joint 218MB）仍要用户
+  先读 README、手动 `curl` 并核对 SHA-256，第一次打开就想修图的路径被文档卡住。
+  用户要求改成"第一次打开自动下载，失败才提醒"。
+- 决定：`whiten-setup launch` 在起服务前**前台**跑
+  `whiten_worker.prefetch --only gpen,musiq,joint`，进度打在终端；直接起
+  `whiten-server` 时探测三个文件，缺了就 `tokio::spawn` 同一个 prefetch，**后台**下载。
+  状态进 `/health.weights`（ready / downloading / failed / disabled）；
+  `/restore` 在 gate 之后、身份预检与扣配额之前检查，下载中 503 带进度，
+  失败或 `WHITEN_AUTO_PREFETCH=off` 才给 README 手动步骤。
+  Rust 只判文件存在性，大小/SHA-256 仍只由 `prefetch.py` 维护一份。
+- 代价：首次启动多约 600MB 流量；换来的是一条命令即用，失败路径也有明确兜底。

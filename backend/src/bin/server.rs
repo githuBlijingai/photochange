@@ -31,6 +31,14 @@ async fn main() -> anyhow::Result<()> {
     let addr_text = format!("{}:{}", config.bind, config.port);
     let mut state = AppState::new(config.clone()).context("初始化状态失败")?;
 
+    // 三个超 GitHub 上限的外部权重：启动时探测，缺了就后台下载，不阻塞 /health。
+    // 下载期间 /restore 返回 503（带进度），其它功能照常。
+    let weights = std::sync::Arc::new(std::sync::Mutex::new(
+        whiten_backend::weights::WeightsStatus::probe(&config),
+    ));
+    state = state.attach_weights(weights.clone());
+    whiten_backend::weights::autostart(config.clone(), weights);
+
     // worker 起不来不影响服务本身：/health 会如实报 degraded，模型能力缺席。
     let mut shutdown_workers: Vec<Worker> = Vec::new();
     if let Some(spawn) = SpawnConfig::from_config(&config) {

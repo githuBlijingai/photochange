@@ -22,6 +22,7 @@ use crate::guard::{
 };
 use crate::memory::{Memory, RecordReq};
 use crate::session::{probe_dimensions, Session, SessionStore};
+use crate::weights::WeightsStatus;
 use crate::worker::{Worker, WorkerState, WorkerStatus};
 
 /// 请求体上限 1MB：只传路径和参数，图片永远走文件。
@@ -38,6 +39,8 @@ pub struct AppState {
     /// QC / diff / fingerprint 的独立快通道。没有它（或关掉）时退回模型 worker。
     pub fast_worker: Option<Worker>,
     pub memory: Arc<Memory>,
+    /// 外部权重的自动下载状态；`AppState::new` 默认不托管，服务端启动时挂上。
+    pub weights: Arc<Mutex<WeightsStatus>>,
 }
 
 impl AppState {
@@ -56,7 +59,22 @@ impl AppState {
             worker: None,
             fast_worker: None,
             memory: Arc::new(memory),
+            weights: Arc::new(Mutex::new(WeightsStatus::unmanaged())),
         })
+    }
+
+    /// 服务端启动时挂上权重状态；测试里不调用，保持“永远不拦”的旧行为。
+    pub fn attach_weights(mut self, weights: Arc<Mutex<WeightsStatus>>) -> Self {
+        self.weights = weights;
+        self
+    }
+
+    pub fn weights_status(&self) -> WeightsStatus {
+        self.weights
+            .lock()
+            .expect("weights mutex poisoned")
+            .clone()
+            .refreshed(self.config.root.as_path())
     }
 
     pub fn attach_worker(mut self, worker: Worker) -> Self {
@@ -130,6 +148,8 @@ struct HealthBody {
     device: Option<String>,
     restore_policy: &'static str,
     models: Vec<Value>,
+    /// 三个外部权重的自动下载状态：ready / downloading / failed / disabled。
+    weights: WeightsStatus,
     sessions: usize,
     loopback_only: bool,
 }
@@ -157,6 +177,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthBody> {
         worker,
         restore_policy: state.config.restore_policy.as_str(),
         models,
+        weights: state.weights_status(),
         sessions: state.sessions.len(),
         loopback_only: state.config.is_loopback(),
     })
@@ -1023,6 +1044,12 @@ async fn restore_face(
             guard.faces_data.clone(),
         )
     };
+
+    // GPEN 权重没就绪就别往下走：不扣配额、不做无意义的身份预检。
+    // 首次启动的后台下载期间这里是 503 + 进度；只有下载失败才给手动步骤。
+    if let Some(err) = state.weights_status().gate_error("gpen") {
+        return Err(err);
+    }
 
     // 前置身份参照：原图 vs 当前链头。不可对齐 = 没有结论，不能开修。
     let pre = worker

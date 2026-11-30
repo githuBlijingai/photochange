@@ -9,6 +9,7 @@ pub mod error;
 pub mod guard;
 pub mod memory;
 pub mod session;
+pub mod weights;
 pub mod worker;
 
 /// 版本号进 `/health`，便于和 `.pi` 侧的期望版本对齐。

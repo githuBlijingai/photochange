@@ -37,6 +37,37 @@ Cargo.toml                         rpassword、fs2（ureq 阶段 13 已加）
 docs/17-wizard.md
 ```
 
+## 增量：外部权重首次启动自动下载（docs/18）
+
+阶段 14 的"让用户看 README 手动 curl"改成自动：缺权重时 `whiten-setup launch` 前台带进度下载，
+直接起 `whiten-server` 则后台下载；只有失败或 `WHITEN_AUTO_PREFETCH=off` 才提示手动步骤。
+
+| 入口 | 行为 |
+|---|---|
+| `whiten-setup launch` | 起服务前跑 `prefetch --only gpen,musiq,joint`，终端进度；失败只提醒不拦启动 |
+| `whiten-server` | 启动时探测三个文件，缺了就后台 spawn 同一 prefetch；`/health` 立即 ready |
+| `/health.weights` | `ready` / `downloading` / `failed` / `disabled` + 最近一行进度 + 兜底 hint |
+| `POST /restore` | gate 之后、扣配额之前检查：下载中 503 带进度；失败才给 README 手动步骤 |
+
+实测：
+
+- 临时 root 只缺 joint：`/health` 报 `downloading`、`186.0MB / 217.1MB（85%）`；约 8s 后
+  `ready`，文件 227,618,450 字节、SHA-256 `c9e1388b…78351a` 与仓库内副本一致；服务全程
+  `state=ready`，模型 worker 与 QC 快通道正常。
+- 缺 gpen + `WHITEN_AUTO_PREFETCH=off`：`/health.weights` 为 `disabled` 且带 README hint；
+  `POST /restore` → 503 `model_unavailable`，`restores_used 0`、产物 0。
+- `whiten-setup prefetch --only gpen,musiq,joint` 三个都在时 → 3 项已就绪、exit 0。
+- 测试：Rust lib 84 + rt 2 + setup 4 = 90 单测、30 集成（1 ignored）、0 warning；Python 159 不变。
+
+```
+backend/src/weights.rs              探测、后台 prefetch、状态机与 503 措辞
+backend/src/bin/server.rs           启动时探测并 autostart
+backend/src/bin/setup.rs            launch 先跑 prefetch（失败不拦）
+backend/src/api.rs / config.rs      /health.weights、/restore 闸门、WHITEN_AUTO_PREFETCH
+backend/tests/http_endpoints.rs     2 项（/health.weights、下载期间 restore 不扣配额）
+docs/18-auto-weights.md
+```
+
 ## 阶段 13 交付物（API 收口 + CLI + undo）
 
 ```

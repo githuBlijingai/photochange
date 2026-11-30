@@ -903,6 +903,23 @@ fn cmd_launch(root: &Path) -> Res<()> {
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(8765);
 
+    // 首次启动先把三个大权重下下来：prefetch 有进度、有续传、有 SHA-256。
+    // 失败不拦启动——服务起来后 /restore 会给出 README 的手动步骤。
+    let auto_off = std::env::var("WHITEN_AUTO_PREFETCH")
+        .ok()
+        .or_else(|| env_values.get("WHITEN_AUTO_PREFETCH").cloned())
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no"))
+        .unwrap_or(false);
+    if auto_off {
+        println!("WHITEN_AUTO_PREFETCH=off，跳过权重预下载");
+    } else {
+        println!("检查外部权重（GPEN / MUSIQ / joint，缺了会自动下载）……");
+        if let Err(message) = cmd_prefetch(root, false, false, Some("gpen,musiq,joint")) {
+            println!("自动下载未全部成功：{message}");
+            println!("服务继续启动；/restore 会提示 README「手动下载的权重」里的手动步骤。");
+        }
+    }
+
     let mut state = health_state(port);
     if state.as_deref() != Some("ready") {
         spawn_server(root, &env_values)?;

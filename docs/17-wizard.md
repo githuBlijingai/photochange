@@ -37,6 +37,10 @@ PLAN 的验收：删 `.env` 重跑能完整引导；错误 Key 被拒绝且可�
 - 完成后核对大小与 SHA-256，再原子改名；
 - `joint` 不是必需（`blemish_remove` 未实现），缺了只提示不失败。
 
+这个子命令也是"首次启动自动下载"的落点：`launch` 会在起服务前调用
+`prefetch --only gpen,musiq,joint`（前台带进度），直接起 `whiten-server` 则后台调用同一段。
+失败才提示按 README 手动补，细节见 [18-auto-weights.md](18-auto-weights.md)。
+
 证据（本机）：
 
 ```
@@ -97,12 +101,14 @@ API Key（输入不回显）: 正在校验 Key 与连通性…… 通过
 ## 4. `launch`：先确保服务，再启动 pi
 
 1. 读 `.env`，取 `WHITEN_PORT`；
-2. `GET /health`，不是 `ready` 就拉起 `whiten-server`：
+2. 先检查三个外部权重：缺了就前台跑 `prefetch --only gpen,musiq,joint`，失败只提醒、
+   不拦启动（`WHITEN_AUTO_PREFETCH=off` 时跳过这步）；
+3. `GET /health`，不是 `ready` 就拉起 `whiten-server`：
    - 优先当前二进制旁边的 `whiten-server`，其次 `target/{debug,release}/`，最后 `cargo run --bin whiten-server`；
    - **服务日志写 `sessions/server.log`**，不继承 setup 的 stdout——否则调用方用管道接输出时，
      管道会被服务进程一直占住（这是冒烟时踩到的坑）；
-3. 最多等 180s 到 `ready`；
-4. 找 `pi`，找不到就中文报错退出 1；找到就以项目根为 cwd 启动，并把 `.env` 注入环境变量。
+4. 最多等 180s 到 `ready`；
+5. 找 `pi`，找不到就中文报错退出 1；找到就以项目根为 cwd 启动，并把 `.env` 注入环境变量。
 
 证据：
 

@@ -25,6 +25,7 @@
 | [15-restore.md](15-restore.md) | 阶段 12：GPEN 人脸修复、ROI 外零改动、identity 不过自动回退 |
 | [16-api-cli.md](16-api-cli.md) | 阶段 13：export/preview/crop、rt CLI、undo 链路 |
 | [17-wizard.md](17-wizard.md) | 阶段 14：whiten-setup 六子命令、prefetch、Key 校验与权限 |
+| [18-auto-weights.md](18-auto-weights.md) | 增量：外部权重首次启动自动下载、/health 状态、失败兜底 |
 | [decisions.md](decisions.md) | 决策记录（ADR 风格），只追加不改写 |
 
 ## 环境（本机开发）
@@ -35,7 +36,7 @@
 | 目标机 | Windows i5-1135G7 / 16GB / Iris Xe（见 PLAN 顶部） |
 | Rust | 1.100，装在 `DS Bot/.rustup` 与 `.cargo`（未改系统 PATH） |
 | Python | 3.12.3，项目内 `.venv`，已装 numpy / opencv-python-headless / pillow / torch 2.15 CPU / transformers / onnxruntime |
-| torch | 已装 CPU 版（阶段 4 起真跑）；Swin2SR、RetouchNet、YuNet、FaceMesh、BiSeNet、ArcFace 权重在 `models/`；GPEN 271MB 按需下载 |
+| torch | 已装 CPU 版（阶段 4 起真跑）；Swin2SR、RetouchNet、YuNet、FaceMesh、BiSeNet、ArcFace 权重在 `models/`；GPEN 271MB 首次启动自动下载 |
 
 ## 常用命令
 

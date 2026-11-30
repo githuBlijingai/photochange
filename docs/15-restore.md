@@ -31,7 +31,8 @@ curl -L --fail -o models/gpen/pytorch_model.pt \
 # f1002c41add95b0decad69604d80455576f7187dd99ca16bd611bcfd44c10b51
 ```
 
-README 的 [手动下载的权重](../README.md#手动下载的权重) 也列了三个外部权重的命令、大小与 SHA-256。
+首次启动会自动下载这个权重（见 [18-auto-weights.md](18-auto-weights.md)）；自动下载失败时，README 的
+[手动下载的权重](../README.md#手动下载的权重) 列了命令、大小与 SHA-256。
 
 `.gitignore` 已排除 `models/gpen/*.pt`；缺权重时 `/restore` 返回 503 `model_unavailable`，
 其它功能不受影响（`/restore` 是独立端点）。

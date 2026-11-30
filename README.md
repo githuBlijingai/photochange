@@ -36,7 +36,7 @@
 
 待做 **2 个**：15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `84` 单测（lib 78 + rt 2 + setup 4）+ `27` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
+测试基线：Rust `90` 单测（lib 84 + rt 2 + setup 4）+ `30` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
 
 ## 目录结构
 
@@ -68,7 +68,7 @@ export RUSTUP_HOME="/home/lijinghai/DS Bot/.rustup"
 export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
-cargo test                                     # 84 单测 + 27 集成
+cargo test                                     # 90 单测 + 30 集成
 cd worker && ../.venv/bin/python -m unittest discover -s tests -t .
 
 # 起服务
@@ -83,9 +83,11 @@ Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-pyth
 （check → deps → prefetch → config），再用 `whiten-setup launch` 起服务并拉起 Pi。
 `whiten-setup check` 会拦下 Node < 20；没有 Pi 时 `launch` 会明确报错。
 
-> **注意：有 3 个权重超过 GitHub 单文件 100MB 上限，不在仓库里。**
-> 克隆后分析/超分/磨皮/美白/牙齿/身份/CLI 都能直接用；**人脸修复（`/restore`）需要先手动下载 GPEN**，
-> 否则该端点返回 503。下载命令与 SHA-256 见 [手动下载的权重](#手动下载的权重)。
+> **有 3 个权重超过 GitHub 单文件 100MB 上限，不在仓库里，但不用你手动下。**
+> `whiten-setup launch` 和直接起 `whiten-server` 首次都会自动下载 GPEN / MUSIQ / joint
+>（约 600MB，断点续传 + SHA-256 校验）；下载期间其它功能照常，只有 `/restore` 返回 503 并带进度。
+> **只有自动下载失败**（离线 / 代理 / 磁盘满）才需要按 [手动下载的权重](#手动下载的权重) 手动补；
+> 也可以随时重跑 `whiten-setup prefetch`。离线机器可用 `WHITEN_AUTO_PREFETCH=off` 关掉自动下载。
 
 ## 模型清单
 
@@ -97,15 +99,17 @@ Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-pyth
 | `models/hf/hub/**`（Swin2SR） | 93MB | 超分（HF 缓存目录结构，snapshots 是指向 blobs 的相对软链） | ✅ |
 | `models/face_parsing/face_parser_bisenet.onnx` | 53MB | 部件定位（BiSeNet 19 类） | ✅ |
 | `models/arcface/w600k_mbf.onnx` | 13MB | 身份一致性（ArcFace，仅限非商用研究） | ✅ |
-| `models/gpen/pytorch_model.pt` | 271MB | 人脸修复（GPEN 512 生成器） | ⬇️ **手动下载**（见下），缺了 `/restore` 返回 503 |
-| `models/musiq/musiq_koniq_ckpt-e95806b9.pth` | 104MB | MUSIQ 质量分（vendor 的纯 torch 实现） | ⬇️ **手动下载**（见下），缺了 `/metrics` 自动降级手工分 |
-| `models/retouch/joint_20210926.pth` | 218MB | ModelScope 去瑕疵（`blemish_remove`，阶段未完成） | ⬇️ **手动下载**（见下），缺了只影响未实现的 `blemish_remove` |
+| `models/gpen/pytorch_model.pt` | 271MB | 人脸修复（GPEN 512 生成器） | ⬇️ 首次启动自动下载（失败见下），就绪前 `/restore` 返回 503 |
+| `models/musiq/musiq_koniq_ckpt-e95806b9.pth` | 104MB | MUSIQ 质量分（vendor 的纯 torch 实现） | ⬇️ 首次启动自动下载（失败见下），缺了 `/metrics` 自动降级手工分 |
+| `models/retouch/joint_20210926.pth` | 218MB | ModelScope 去瑕疵（`blemish_remove`，阶段未完成） | ⬇️ 首次启动自动下载（失败见下），缺了只影响未实现的 `blemish_remove` |
 | `models/retouch/vendor`、`ms_wrapper.py` | 小 | 磨皮/去瑕疵推理封装（Apache-2.0） | ✅ |
 
 ### 手动下载的权重
 
-三个文件都超过 GitHub 单文件 100MB，仓库里不放。放到对应路径后（服务已起的话重启一次最稳妥），
-用 `sha256sum <文件>` 或 Windows 的 `certutil -hashfile <文件> SHA256` 核对：
+正常情况下不用看这一节：首次启动会自动下载并校验，失败时 `/health` 的 `weights` 和 `/restore`
+的 503 都会指向这里。只有自动下载失败（离线 / 代理 / 磁盘满）时才手动放到对应路径
+（服务已起的话重启一次最稳妥），用 `sha256sum <文件>` 或 Windows 的
+`certutil -hashfile <文件> SHA256` 核对：
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
@@ -140,7 +144,7 @@ Windows PowerShell 用 `Invoke-WebRequest -OutFile <路径> <URL>`，其余步�
 
 ## 协作
 
-- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-040，只追加不改写）。
+- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-041，只追加不改写）。
 - 每完成一个阶段：更新 `PROGRESS.md`（写具体命令与结果，不写"已验证"）、在对应 `docs/NN-*.md` 记决策与坑、
   有新拍板就追加 `decisions.md`。
 - 文档用中文，代码注释跟随现有风格。

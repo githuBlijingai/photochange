@@ -832,3 +832,62 @@ async fn metrics_reports_quality_with_or_without_musiq() {
 
     shutdown_all(&state).await;
 }
+
+#[tokio::test]
+async fn health_reports_external_weight_state() {
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let (status, body) = call(&state, "GET", "/health", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // 测试里的 AppState 不托管权重，不能被自动下载状态影响。
+    assert_eq!(body["weights"]["managed"], false, "{body}");
+    assert_eq!(body["weights"]["state"], "ready", "{body}");
+    shutdown_all(&state).await;
+}
+
+#[tokio::test]
+async fn restore_reports_weight_download_without_touching_quota() {
+    use std::sync::{Arc, Mutex};
+    use whiten_backend::weights::WeightsStatus;
+
+    let Some((_dir, state)) = setup().await else {
+        return;
+    };
+    let id = new_session(&state, "face_test.jpg").await;
+    let (status, gate) = call(&state, "POST", "/analyze", json!({ "image_id": id })).await;
+    assert_eq!(status, StatusCode::OK, "{gate}");
+    // 模拟服务端启动后的状态：GPEN 还没下完。
+    let state = state.attach_weights(Arc::new(Mutex::new(WeightsStatus {
+        managed: true,
+        auto: true,
+        state: "downloading",
+        missing: vec!["gpen"],
+        detail: Some("  32.0MB / 271.0MB（11%）".into()),
+        hint: None,
+    })));
+
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/restore",
+        json!({ "image_id": id, "reason": "用户说脸糊" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], "model_unavailable", "{body}");
+    assert!(
+        body["error"]["message"].as_str().unwrap().contains("正在自动下载"),
+        "{body}"
+    );
+    assert!(
+        body["error"]["hint"].as_str().unwrap().contains("/health"),
+        "{body}"
+    );
+
+    // 权重没就绪：不扣配额、不建产物。
+    let (_, session) = call(&state, "GET", &format!("/session/{id}"), json!({})).await;
+    assert_eq!(session["quota"]["restores_used"], 0, "{session}");
+    assert_eq!(session["artifacts"].as_array().unwrap().len(), 0, "{session}");
+    shutdown_all(&state).await;
+}

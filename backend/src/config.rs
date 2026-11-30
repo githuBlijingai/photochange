@@ -57,6 +57,8 @@ pub struct Config {
     pub fast_worker: bool,
     /// 池的 TTL 巡检间隔（秒）；0 表示不巡检，只在请求时顺带清理。
     pub ttl_poll_seconds: u64,
+    /// 首次启动时自动下载三个超 GitHub 上限的权重（GPEN / MUSIQ / joint）。默认开。
+    pub auto_prefetch: bool,
 }
 
 impl Config {
@@ -104,6 +106,10 @@ impl Config {
             .trim()
             .parse()
             .unwrap_or(60);
+        let auto_prefetch = !matches!(
+            env_or("WHITEN_AUTO_PREFETCH", "on").trim().to_ascii_lowercase().as_str(),
+            "off" | "false" | "0" | "no"
+        );
 
         Ok(Self {
             samples_dir: root.join("samples"),
@@ -120,6 +126,7 @@ impl Config {
             vlm_review,
             fast_worker,
             ttl_poll_seconds,
+            auto_prefetch,
         })
     }
 

@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-040，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-041，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -33,16 +33,13 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r worker/requirements.txt
 
-# 3) 模型：仓库带 6 个权重（含 53MB 部件定位、13MB ArcFace）。另外三个超 GitHub 单文件上限，按需自取：
-#    - models/musiq/musiq_koniq_ckpt-e95806b9.pth（104MB，MUSIQ 质量分）
-#      https://huggingface.co/chaofengc/IQA-PyTorch-Weights/resolve/main/musiq_koniq_ckpt-e95806b9.pth
+# 3) 模型：仓库带 6 个权重（含 53MB 部件定位、13MB ArcFace）。另外三个超 GitHub 单文件上限，
+#    首次启动会自动下载（whiten-setup launch 前台带进度；whiten-server 后台下），不用手动 curl：
+#    - models/gpen/pytorch_model.pt（271MB，人脸修复）→ 就绪前 /restore 返回 503
+#    - models/musiq/musiq_koniq_ckpt-e95806b9.pth（104MB，MUSIQ 质量分）→ 缺了 /metrics 降级手工分
 #    - models/retouch/joint_20210926.pth（218MB，去瑕疵，阶段未实现）
-#    ModelScope iic/cv_unet_skin_retouching_torch
-#    - models/gpen/pytorch_model.pt（271MB，人脸修复）
-#      https://www.modelscope.cn/api/v1/models/iic/cv_gpen_image-portrait-enhancement/repo?Revision=master&FilePath=pytorch_model.pt
-#    缺 GPEN 时 /restore 返回 503，其它功能不受影响。
-#    缺 MUSIQ 时 /metrics 自动降级为手工分，不阻断。
-#    详细命令、大小与 SHA-256 见 README「手动下载的权重」。
+#    自动下载失败（离线/代理/磁盘满）才按 README「手动下载的权重」手动补；也可重跑 whiten-setup prefetch。
+#    离线机器用 WHITEN_AUTO_PREFETCH=off 关掉自动下载。
 ```
 
 Windows 上把 `.venv/bin/python` 换成 `.venv\Scripts\python.exe`。
@@ -59,7 +56,7 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 84 单测（lib 78 + rt 2 + setup 4）+ 27 集成（1 ignored）、0 warning；Python 159 项（1 skipped）。
+当前基线：Rust 90 单测（lib 84 + rt 2 + setup 4）+ 30 集成（1 ignored）、0 warning；Python 159 项（1 skipped）。
 
 ## 千万不要提交
 
@@ -82,5 +79,6 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 
 - 已完成 15 个编号阶段（PLAN 1–14、17 记忆层）+ 一轮加固轮；阶段 15–16 待做。
 - 下一步：**阶段 15 Pi 接入 + 裁片自检闭环**。之后 16 端到端标定。
+- 外部权重不再要求用户手动下：见 `docs/18-auto-weights.md`（launch 前台下、server 后台下，失败才给手动步骤）。
 - 已知边角：`face_hash` 已实现但未接进记忆层、`attempts.jsonl` 未做；GPEN 权重 271MB 不入库；`/ground` 仍 501（D-038）；队列优先级带去重未做；向导的 Windows/Pi 路径未实机；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
   Windows 未实机验证。
