@@ -30,7 +30,9 @@ export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 ```
 
-## 2. 已完成：9 个阶段（含提前插做的记忆层）
+## 2. 已完成：8 个编号阶段（1–7 + 17 记忆层）+ 加固轮
+
+> 进度口径按 PLAN 编号：已完成 8 个；加固轮不计入编号（是一轮额外排查）。下一个编号阶段是 8。
 
 | 阶段 | 做了什么 | 关键产出 |
 |---|---|---|
@@ -49,7 +51,7 @@ export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 - Rust：`75` 单测 + `9` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
 - Python：`107` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
 
-## 3. 剩余：8 个阶段
+## 3. 剩余：9 个编号阶段（8–16）
 
 | 阶段 | 要做什么 | 怎么算完成 |
 |---|---|---|

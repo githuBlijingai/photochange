@@ -72,7 +72,7 @@ WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 
 ## 当前状态与下一步
 
-- 已完成 9 个阶段（PLAN 1–7、17 记忆层、加固轮），阶段 8–16 待做。
+- 已完成 8 个编号阶段（PLAN 1–7、17 记忆层）+ 一轮加固轮；阶段 8–16 待做。
 - 下一步：**阶段 8 定位 + oneclick**。之后 9 池与队列、10 质量评估、11 身份一致性、12 人脸修复、
   13 API 收口、14 向导、15 Pi 接入、16 端到端标定。
 - 已知边角：`face_hash`、`attempts.jsonl` 未做；断连不退配额（用户同意先不管）；牙齿/眼白阈值等阶段 16 回标；
