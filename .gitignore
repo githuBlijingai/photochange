@@ -30,3 +30,6 @@ models/gpen/*.pt
 
 # rt CLI 的当前会话
 .rt-context.json
+
+# whiten-setup 的 uv 缓存
+.uv-cache/

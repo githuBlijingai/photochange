@@ -365,3 +365,27 @@
   QC 独立快通道"已满足交互路径：长任务不挡 QC，检查类不排队。
 - 代价：v5 的开放词汇定位本机不可用；换来的是不在 3GB 机器上写一套跑不通、
   无法给出真实数字的模型接入代码。
+
+## D-039 prefetch 只认 9 项权重，开放词汇模型默认不拉
+
+- 背景：PLAN 的 prefetch 要"下载并校验全部模型"，但仓库已带 6 个权重；真正缺的只有
+  GPEN / MUSIQ / joint 三个超 100MB 的文件。GroundingDINO + SlimSAM 约 1GB，而本机
+  3GB 内存跑不动（D-038），拉了也验不了。
+- 决定：`whiten_worker.prefetch` 维护 9 项表（仓库内 5 项只校验、Swin2SR 查 HF 缓存、
+  3 项外部下载带 SHA-256）。GroundingDINO/SlimSAM 放进 `--include-ground` 开关，默认不拉。
+  外部文件写 `.part` + Range 续传，大小与 SHA 对上才原子改名。
+- 代价：默认一次 `prefetch` 约 600MB 而不是 1.6GB；换来的是在 3GB 开发机上也能完整跑通，
+  且开放词汇能力没被砍，只是延迟到目标机再下。
+
+## D-040 向导只在校验通过后写 .env，服务日志落文件
+
+- 背景：阶段 14 的三条硬要求是"错误 Key 被拒绝且可重试、Key 不进日志/命令行、
+  删 .env 能重跑"。另外冒烟发现：`launch` 拉起的子进程若继承 setup 的 stdout，
+  调用方用管道接 setup 输出时会被服务进程一直占住，命令不退出。
+- 决定：`config` 先做真实 `chat/completions` 校验，失败给
+  `[r] 重试 / [k] 改 Key / [b] 改 Base URL+模型 / [q] 退出`，只有通过才原子写 `.env`
+  （0600；Windows icacls）；Key 只在隐藏输入里读，摘要只显示后四位。
+  `launch` 拉起的 `whiten-server` 把 stdout/stderr 追加到 `sessions/server.log`，
+  stdin 置空，不再继承终端管道。
+- 代价：多一次网络校验（约 1s）才能写完配置；换来的是坏 Key 不会落盘，
+  自动化调用 `launch` 也不会卡在管道上。管道 EOF 现在明确报错退出，不再按默认值死循环。

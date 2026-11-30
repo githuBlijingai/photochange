@@ -12,8 +12,8 @@
 
 ## 当前进度（2026-11-29）
 
-按 PLAN 编号已完成 **14 个阶段**（1–13 + 17 记忆层），另做了一轮不在编号里的加固轮。
-下一个编号阶段是 **阶段 14（终端向导）**。
+按 PLAN 编号已完成 **15 个阶段**（1–14 + 17 记忆层），另做了一轮不在编号里的加固轮。
+下一个编号阶段是 **阶段 15（Pi 接入 + 裁片自检闭环）**。
 
 | 已完成 | 内容 |
 |---|---|
@@ -30,12 +30,13 @@
 | 11 | 身份一致性（ArcFace 13MB，侧脸/遮挡不假通过） |
 | 12 | 人脸修复（GPEN，agent 决定；identity 不过自动回退） |
 | 13 | API 收口 + `rt` CLI（17 个子命令、退出码 0/1/2）+ 连续 undo/export |
+| 14 | 终端向导（check/deps/prefetch/config/launch，Key 校验 + 0600） |
 | 17 | 记忆层（三层记忆、pHash 指纹、n<3 只展示不推荐） |
 | 加固轮 | 修 6 个静默错误（多脸取错对象、断连产物悬空、并发交错等） |
 
-待做 **3 个**：14 终端向导 → 15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
+待做 **2 个**：15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `80` 单测（lib 78 + rt 2）+ `27` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `150` 项。
+测试基线：Rust `84` 单测（lib 78 + rt 2 + setup 4）+ `27` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
 
 ## 目录结构
 
@@ -67,7 +68,7 @@ export RUSTUP_HOME="/home/lijinghai/DS Bot/.rustup"
 export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
-cargo test                                     # 80 单测 + 27 集成
+cargo test                                     # 84 单测 + 27 集成
 cd worker && ../.venv/bin/python -m unittest discover -s tests -t .
 
 # 起服务
@@ -77,6 +78,10 @@ WHITEN_ROOT="$PWD" WHITEN_PORT=18780 WHITEN_WARMUP=off RUST_LOG=warn \
 
 Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-python-headless、transformers、psutil），
 不入库，按 `worker/requirements.txt` 重建。
+
+首次部署也可以走向导：`cargo build` 后跑 `target/debug/whiten-setup all`
+（check → deps → prefetch → config），再用 `whiten-setup launch` 起服务并拉起 Pi。
+`whiten-setup check` 会拦下 Node < 20；没有 Pi 时 `launch` 会明确报错。
 
 > **注意：有 3 个权重超过 GitHub 单文件 100MB 上限，不在仓库里。**
 > 克隆后分析/超分/磨皮/美白/牙齿/身份/CLI 都能直接用；**人脸修复（`/restore`）需要先手动下载 GPEN**，
@@ -135,7 +140,7 @@ Windows PowerShell 用 `Invoke-WebRequest -OutFile <路径> <URL>`，其余步�
 
 ## 协作
 
-- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-038，只追加不改写）。
+- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-040，只追加不改写）。
 - 每完成一个阶段：更新 `PROGRESS.md`（写具体命令与结果，不写"已验证"）、在对应 `docs/NN-*.md` 记决策与坑、
   有新拍板就追加 `decisions.md`。
 - 文档用中文，代码注释跟随现有风格。

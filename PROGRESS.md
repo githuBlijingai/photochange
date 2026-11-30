@@ -22,10 +22,20 @@
 | 11 | 身份一致性 | ✅ | ArcFace `w600k_mbf` 13MB ONNX（onnxruntime CPU，94–128ms/对）：同人同机位 **0.9672**、同人跨姿势 **0.7248**（167MB 的 r50 也只有 0.767），不同人 0.106/0.102/0.028 全部 <0.5；`POST /identity` 真服务通过；`aligned:false` 覆盖 `no_face`/`pose`/`pose_unavailable`（合成侧脸 yaw 45.5°→degraded、黑块遮脸→no_face、cosine 为 null），不假通过；`/pool` 实测 arcface `hot + pinned + 13MB`；Python 145 项（+12）、Rust 78 单测 + 19 集成（1 ignored）全过、0 warning；细节见 docs/14 |
 | 12 | 人脸修复（agent 决定） | ✅ | GPEN 512（`pytorch_model.pt` 271MB 不入库，vendor 纯 torch，71M 参数）：加载 3.6–14s、单张 **6–12s**、峰值 RSS 1496MB、用完即 release；`POST /restore` 按 policy→reason→gate→identity 预检→配额→生成→identity 复检+QC 顺序执行；`off` → 403 `restore_disabled`，无脸/gate reject → 422 且 0 配额，reason 空 → 400；成功（face_test，默认 strength 0.8）identity **0.9619**、`roi_outside_identical=0`、`pointer 1`、`restores_used 1`、第二次 429；身份回退实测（阈值抬到 0.99）`applied:false`、pointer 0、产物为空、配额仍 1；Python 150 项（+5）、Rust 78 单测 + 24 集成（1 ignored）全过、0 warning；细节见 docs/15 |
 | 13 | HTTP API + rt CLI + undo | ✅ | 补齐 `/export`（identity 硬闸门、QC fail→409、`force` 只跳 QC、落在 renders/）、`/preview`（1024 JPEG，18ms）、`/crop`（100% 裁片 362×512、scale 1.4587、44ms）；`rt` 17 个子命令全部真实调用，`.rt-context.json` 记住会话，退出码 0/1/2（undo 到底 409→1、服务不可达→2、404→1）；undo→export 链路 pointer 2→1→0 每步可导出、再 undo 409；Python 150 项、Rust 80 单测 + 27 集成（1 ignored）全过、0 warning；`/ground` 仍 501（本机 3GB 内存跑不动 1GB 模型，D-038）；细节见 docs/16 |
-| 14 | 终端向导 | ⬜ | |
+| 14 | 终端向导 | ✅ | `whiten-setup` 六个子命令：`check`（Python 3.12.3 ✅ / Node v18 ❌ / cargo ✅ / 4.6GB ✅，exit 1）、`deps`（uv 项目内缓存 + pip 回退，`Checked 11 packages in 189ms`）、`prefetch`（9 项权重表，3 个外部 + HF 缓存 + SHA-256 + Range 续传，`--check` exit 0）、`config`（六服务商，401→改 Key→通过，`.env` 0600；已有文件的 k/r/EOF 三条路径）、`launch`（拉起 server、日志落 `sessions/server.log`、10s ready、缺 pi 中文报错 exit 1）；Pi 未安装、Windows 未实机；Python 159 项（+9）、Rust 84 单测（lib 78 + rt 2 + setup 4）+ 27 集成（1 ignored）全过、0 warning；细节见 docs/17 |
 | 15 | Pi 接入 + 裁片自检闭环 | ⬜ | |
 | 16 | 端到端 + 阈值标定 | ⬜ | |
 | 17 | **记忆层** | ✅ | `cargo test` 63 单测 + 6 集成全过；Python 17 项全过；冒烟：冷启动 `available=false`、同标签记录 3 次后 `advisory_only=false`、同图二次进入命中指纹+经验、`/memory/stats` 与 `rollback` 正确、`memory/` 里 grep 不到 base64 与 sessions 路径；细节见 [docs/03-memory.md](docs/03-memory.md) |
+
+## 阶段 14 交付物（终端向导）
+
+```
+worker/whiten_worker/prefetch.py   9 项权重表、Range 续传、大小/SHA-256 校验、HF 缓存
+worker/tests/test_prefetch.py      9 项（表唯一性、外部 URL+SHA、缺失/大小不符、HF、--check 返回码）
+backend/src/bin/setup.rs           check / deps / prefetch / config / launch / all
+Cargo.toml                         rpassword、fs2（ureq 阶段 13 已加）
+docs/17-wizard.md
+```
 
 ## 阶段 13 交付物（API 收口 + CLI + undo）
 

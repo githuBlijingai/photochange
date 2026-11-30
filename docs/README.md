@@ -24,6 +24,7 @@
 | [14-identity.md](14-identity.md) | 阶段 11：ArcFace 身份一致性、5 点对齐、侧脸不假通过 |
 | [15-restore.md](15-restore.md) | 阶段 12：GPEN 人脸修复、ROI 外零改动、identity 不过自动回退 |
 | [16-api-cli.md](16-api-cli.md) | 阶段 13：export/preview/crop、rt CLI、undo 链路 |
+| [17-wizard.md](17-wizard.md) | 阶段 14：whiten-setup 六子命令、prefetch、Key 校验与权限 |
 | [decisions.md](decisions.md) | 决策记录（ADR 风格），只追加不改写 |
 
 ## 环境（本机开发）
