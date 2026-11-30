@@ -111,8 +111,26 @@ pub fn pi_env(root: &Path, pi: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// Windows 的 npm 入口是 `.cmd`，CreateProcess 不能直接执行，需要 `cmd /C`。
+pub fn command(program: &Path) -> Command {
+    #[cfg(windows)]
+    {
+        let ext = program
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if ext == "cmd" || ext == "bat" {
+            let mut cmd = Command::new("cmd");
+            cmd.arg("/C").arg(program);
+            return cmd;
+        }
+    }
+    Command::new(program)
+}
+
 fn version_of(program: &Path) -> Option<String> {
-    let output = Command::new(program).arg("--version").output().ok()?;
+    let output = command(program).arg("--version").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -127,7 +145,7 @@ fn version_of(program: &Path) -> Option<String> {
 /// 项目内 Pi 的版本；没装或跑不起来返回 None。
 pub fn pi_version(root: &Path) -> Option<String> {
     let pi = local_pi(root)?;
-    let mut command = Command::new(&pi);
+    let mut command = command(&pi);
     command.arg("--version");
     for (key, value) in pi_env(root, &pi) {
         command.env(key, value);

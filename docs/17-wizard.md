@@ -16,7 +16,7 @@ PLAN 的验收：删 `.env` 重跑能完整引导；错误 Key 被拒绝且可�
 | `prefetch` | 调 `python -m whiten_worker.prefetch`；`--check` 只查、`--include-ground` 才拉开放词汇模型 |
 | `config` | 交互向导写 `.env`；已有 `.env` 时问保留/重配（重配先备份 `.env.bak`） |
 | `launch` | 确保服务 ready（没有就拉起），再启动 `pi` |
-| `all` | check → deps → pi → prefetch → config |
+| `all` | check → deps → pi → prefetch（不写 Key，Key 留到 launch） |
 
 项目根由 `WHITEN_ROOT` 决定，缺省是当前目录。
 
@@ -53,6 +53,9 @@ $ whiten-setup prefetch --check
 ```
 
 ## 3. `config`：六选一 + 实测校验
+
+`config` 也是 `whiten-setup launch` 首次启动时自动进入的交互：Key 在启动过程中填，
+不需要先跑命令。
 
 服务商与默认值：
 
@@ -101,29 +104,24 @@ API Key（输入不回显）: 正在校验 Key 与连通性…… 通过
 
 ## 4. `launch`：先确保服务，再启动 pi
 
-1. 读 `.env`，取 `WHITEN_PORT`；
-2. 先检查三个外部权重：缺了就前台跑 `prefetch --only gpen,musiq,joint`，失败只提醒、
+1. 没有 `.venv` 先跑 `deps`；
+2. 读 `.env`；没有可用 Key（且环境变量也没有）就在当前终端跑 `config`，交互填完再继续；
+3. 检查三个外部权重：缺了就前台跑 `prefetch --only gpen,musiq,joint`，失败只提醒、
    不拦启动（`WHITEN_AUTO_PREFETCH=off` 时跳过这步）；
-3. `GET /health`，不是 `ready` 就拉起 `whiten-server`：
+4. `GET /health`，不是 `ready` 就拉起 `whiten-server`：
    - 优先当前二进制旁边的 `whiten-server`，其次 `target/{debug,release}/`，最后 `cargo run --bin whiten-server`；
    - **服务日志写 `sessions/server.log`**，不继承 setup 的 stdout——否则调用方用管道接输出时，
      管道会被服务进程一直占住（这是冒烟时踩到的坑）；
-4. 最多等 180s 到 `ready`；
-5. 找 `pi`：`PI_BIN` > `.pi-runtime` > PATH；都没有就自动跑一遍项目内安装；
-6. 以项目根为 cwd 启动，并把 `.env` 注入环境变量。
+5. 最多等 180s 到 `ready`；
+6. 找 `pi`：`PI_BIN` > `.pi-runtime` > PATH；都没有就自动跑一遍项目内安装；
+7. 以项目根为 cwd 启动，并把 `.env` 注入环境变量。
 
 证据：
 
-```
-$ whiten-setup launch
-已拉起 whiten-server（日志 .../sessions/server.log），等待就绪……
-服务已就绪：http://127.0.0.1:18787
-错误：找不到 pi 命令；请先安装 Pi 并确认在 PATH 里     # exit 1
-```
-
-现在项目内已经有 Pi（见第 9 节）。本机没有可用的模型 Key，所以用 stub 替 `pi` 验证了
-拉起链路：`启动 pi（/tmp/pi-stub.py，工作目录 …）`，stub 收到 `WHITEN_SERVER` 并 exit 0；
-真 Pi 的 TUI 与模型登录留阶段 15。
+- 本机按要求没有再启动服务；`launch` 的首启分支（缺 `.venv` → deps、缺 Key → config）
+  由 setup 单测覆盖。
+- 服务拉起链路此前用 stub 替 `pi` 验证过：`启动 pi（…）`，stub 收到 `WHITEN_SERVER`，
+  exit 0；项目内 Pi 已就绪（见第 9 节），真 Pi TUI 与模型登录留阶段 15。
 
 ## 5. `check` / `deps` 的实测与坑
 
@@ -131,15 +129,14 @@ $ whiten-setup launch
 
 ```
 ✅ Python 3.12.3
-❌ Node v18.19.1（需要 >= 20，Pi 运行需要）
+✅ Node v26.13.1（项目内 .pi-runtime）
 ✅ cargo
-✅ 磁盘余量 4.6GB（提示：建议留 8GB 以上）
+❌ 磁盘余量 2.1GB（至少 4GB）
 错误：1 项检查未通过                    # exit 1
 ```
 
-现在项目内装了 Node 26.13.1 + Pi 1.7.0（`.pi-runtime/`），`check` 会优先用自带 Node，
-Node 一项变成 `✅ v26.13.1`；本机磁盘因为多了这份运行时降到 3.4GB，仍会触发 >=4GB 门禁
-（目标机 16GB 不受影响）。cargo 一项需要 `CARGO_HOME/PATH`，这是环境变量问题，不是缺失。
+Node 现在来自项目内 `.pi-runtime`（`check` 优先用它），系统 Node 18 不再参与。
+本机磁盘因为模型、Pi 运行时和 target 构建产物很紧，会触发 >=4GB 门禁；目标机 16GB 不受影响。
 
 `deps` 的坑：uv 默认缓存目录 `~/.cache/uv` 在本机不可写，第一次跑报
 `Could not create temporary file: Read-only file system`。修复：
@@ -159,13 +156,13 @@ Node 一项变成 `✅ v26.13.1`；本机磁盘因为多了这份运行时降到
 ## 7. 测试
 
 ```bash
-cd whiten && cargo test --bin whiten-setup          # 5 项
+cd whiten && cargo test --bin whiten-setup          # 6 项
 cd whiten/worker && ../.venv/bin/python -m unittest tests.test_prefetch -v  # 9 项
 ```
 
 覆盖：env 渲染/解析、Key 掩码、服务商表、超时/不可达分类、权重表唯一性、
 外部权重 URL+SHA、仓库权重存在、缺文件/大小不符、HF 缓存识别、`--check` 返回码（含 HF 缺失）、
-项目内 Pi 查找与 Node PATH/agent 注入、Node 22.19 阈值；`lib` 侧另有 Node 包平台映射、
+项目内 Pi 查找与 Node PATH/agent 注入、Node 22.19 阈值、Key 是否为空；`lib` 侧另有 Node 包平台映射、
 tar.gz/zip 解压、SHA-256 校验、zip slip 防护共 7 项。
 
 ## 8. 未验证 / 边界

@@ -45,7 +45,7 @@ enum Cmd {
     Config,
     /// 确保服务健康后拉起 pi
     Launch,
-    /// check -> deps -> pi -> prefetch -> config
+    /// check -> deps -> pi -> prefetch（Key 留到 launch 首次启动时填）
     All,
 }
 
@@ -922,12 +922,38 @@ fn cmd_pi(root: &Path) -> Res<()> {
     Ok(())
 }
 
+fn has_model_key(values: &BTreeMap<String, String>) -> bool {
+    values
+        .get("OPENAI_API_KEY")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
 fn cmd_launch(root: &Path) -> Res<()> {
-    let env_path = root.join(".env");
-    if !env_path.is_file() {
-        return Err("还没有 .env，先跑 whiten-setup config".into());
+    // 首次启动流程：缺依赖就装依赖，缺 Key 就在当前终端里交互填。
+    // Key 不预先要求，也不走命令行参数——用户在启动过程中自己输入。
+    if venv_python(root).is_none() {
+        println!("首次启动：还没有 .venv，先安装 Python 依赖……");
+        cmd_deps(root)?;
     }
-    let env_values = load_env(&env_path);
+
+    let env_path = root.join(".env");
+    let mut env_values = if env_path.is_file() {
+        load_env(&env_path)
+    } else {
+        BTreeMap::new()
+    };
+    let env_key = std::env::var("OPENAI_API_KEY")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if !has_model_key(&env_values) && !env_key {
+        println!("首次启动：配置模型 Key（输入不回显；校验失败可按 [r] 重试 / [k] 改 Key / [b] 改 Base URL / [q] 退出）");
+        cmd_config(root)?;
+        env_values = load_env(&env_path);
+        if !has_model_key(&env_values) {
+            return Err("还没有可用的模型 Key；重新运行 whiten-setup launch 再填一次".into());
+        }
+    }
     let port = env_values
         .get("WHITEN_PORT")
         .and_then(|v| v.parse::<u16>().ok())
@@ -989,7 +1015,7 @@ fn cmd_launch(root: &Path) -> Res<()> {
         pi.display(),
         root.display()
     );
-    let mut command = Command::new(&pi);
+    let mut command = pi_runtime::command(&pi);
     command
         .current_dir(root)
         .stdin(Stdio::inherit())
@@ -1017,7 +1043,8 @@ fn cmd_all(root: &Path) -> Res<()> {
     cmd_deps(root)?;
     cmd_pi(root)?;
     cmd_prefetch(root, false, false, None)?;
-    cmd_config(root)
+    println!("下一步：whiten-setup launch —— 首次启动会在终端里让你填模型 Key，然后拉起服务和 Pi");
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -1077,6 +1104,16 @@ mod tests {
             assert!(provider.base.starts_with("http"));
         }
         assert_eq!(PROVIDERS[0].key, "deepseek");
+    }
+
+    #[test]
+    fn model_key_detection_ignores_blank() {
+        let mut values = BTreeMap::new();
+        assert!(!has_model_key(&values));
+        values.insert("OPENAI_API_KEY".into(), "  ".into());
+        assert!(!has_model_key(&values));
+        values.insert("OPENAI_API_KEY".into(), "sk-test".into());
+        assert!(has_model_key(&values));
     }
 
     #[test]

@@ -36,7 +36,7 @@
 
 待做 **2 个**：15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `98` 单测（lib 91 + rt 2 + setup 5）+ `30` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
+测试基线：Rust `99` 单测（lib 91 + rt 2 + setup 6）+ `30` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `159` 项。
 
 ## 目录结构
 
@@ -60,7 +60,32 @@ samples/                验证用样例图
 sessions/ renders/ memory/   运行时产物（不入库）
 ```
 
-## 快速开始
+## 快速开始（第一次用）
+
+**只需要一条命令**（Windows 用 `whiten-setup.exe launch`，Linux/macOS 用 `whiten-setup launch`）：
+
+```bash
+whiten-setup launch
+```
+
+第一次启动会在**当前交互终端**里把缺的东西补齐，然后进入服务与 Pi：
+
+| 顺序 | 缺什么 | 做什么 |
+|---|---|---|
+| 1 | `.venv` | 自动安装 Python 依赖（`deps`） |
+| 2 | 模型 Key | **在终端里交互填**：服务商 → Base URL → Key（隐藏输入）→ 模型 → 端口，并做一次真实校验 |
+| 3 | Node / Pi | 自动装到项目内 `.pi-runtime/`（不碰系统 Node） |
+| 4 | 权重 | 自动下载 GPEN / MUSIQ / joint 并校验 SHA-256 |
+| 5 | 服务 / Pi | 拉起 `whiten-server`，就绪后进入 Pi TUI |
+
+Key 的输入支持快捷键：校验失败时 `[r] 重试`、`[k] 改 Key`、`[b] 改 Base URL/模型`、`[q] 退出`。
+**Key 不需要在启动前准备，也不走命令行参数**；校验通过才写入 `.env`（权限 0600），
+不进日志、不进 `.pi/`、不回显。
+
+以后启动还是同一条 `whiten-setup launch`，不会再问 Key；要换 Key 用 `whiten-setup config`。
+想先只装依赖和权重、不进入交互，可以跑 `whiten-setup all`（不写 Key）。
+
+### 开发
 
 ```bash
 # Rust（本机 rustc/cargo 装在 DS Bot/.rustup，未改系统 PATH）
@@ -68,21 +93,17 @@ export RUSTUP_HOME="/home/lijinghai/DS Bot/.rustup"
 export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
-cargo test                                     # 98 单测 + 30 集成
+cargo test                                     # 99 单测 + 30 集成
 cd worker && ../.venv/bin/python -m unittest discover -s tests -t .
 
-# 起服务
+# 只起服务（调试用；正常入口是 whiten-setup launch）
 WHITEN_ROOT="$PWD" WHITEN_PORT=18780 WHITEN_WARMUP=off RUST_LOG=warn \
   cargo run --quiet --bin whiten-server
 ```
 
 Python 环境：项目内 `.venv`（Python 3.12.3，torch 2.15 CPU、opencv-python-headless、transformers、psutil），
-不入库，按 `worker/requirements.txt` 重建。
-
-首次部署也可以走向导：`cargo build` 后跑 `target/debug/whiten-setup all`
-（check → deps → pi → prefetch → config），再用 `whiten-setup launch` 起服务并拉起 Pi。
-Node 26 + Pi 1.7.0 由 `whiten-setup pi` 自安装到项目内 `.pi-runtime/`（不入库），
-**不碰系统 Node、不改系统 PATH**；`launch` 发现没有会自动补装，细节见
+不入库，按 `worker/requirements.txt` 重建。Node 26 + Pi 1.7.0 由 `whiten-setup pi` 自安装到
+项目内 `.pi-runtime/`（不入库），**不碰系统 Node、不改系统 PATH**，细节见
 [docs/17-wizard.md](docs/17-wizard.md) 第 9 节。
 
 > **有 3 个权重超过 GitHub 单文件 100MB 上限，不在仓库里，但不用你手动下。**
@@ -146,7 +167,7 @@ Windows PowerShell 用 `Invoke-WebRequest -OutFile <路径> <URL>`，其余步�
 
 ## 协作
 
-- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-043，只追加不改写）。
+- 改动前读 `AGENTS.md`（硬边界与测试要求）与 `docs/decisions.md`（D-001~D-044，只追加不改写）。
 - 每完成一个阶段：更新 `PROGRESS.md`（写具体命令与结果，不写"已验证"）、在对应 `docs/NN-*.md` 记决策与坑、
   有新拍板就追加 `decisions.md`。
 - 文档用中文，代码注释跟随现有风格。

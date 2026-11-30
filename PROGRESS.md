@@ -95,7 +95,7 @@ docs/18-auto-weights.md
 - `check`：Python 3.12.3 ✅ / Node v26.13.1（项目内）✅ / cargo ✅ / 磁盘 3.4GB ❌
   （本机装了运行时后低于 4GB 门禁；目标机 16GB 不受影响）。
 - 测试：Rust lib 91（+7：平台映射、tar.gz/zip 解压、SHA-256、zip slip、查找与环境注入）
-  + rt 2 + setup 5 = 98 单测、30 集成（1 ignored）、0 warning；Python 159 不变。
+  + rt 2 + setup 6 = 99 单测、30 集成（1 ignored）、0 warning；Python 159 不变。
 
 ```
 backend/src/pi_runtime.rs           下载/校验/解压、自安装、查找与 pi 环境
@@ -103,6 +103,18 @@ backend/src/bin/setup.rs            pi 子命令、launch 自动补装、check �
 backend/Cargo.toml                  flate2 / tar / zip / sha2
 docs/17-wizard.md                   第 9 节：自安装、镜像、隔离
 ```
+
+## 增量：首次启动并入 `launch`
+
+模型 Key 改为**启动时在交互终端里填**，不再要求先跑 `whiten-setup config`：
+
+- `launch` 缺 `.venv` 先 `deps`；缺 Key（`.env` 和环境变量都没有）就在当前终端进入
+  `config`，填完才继续；校验失败支持 `[r]` 重试 / `[k]` 改 Key / `[b]` 改 Base URL / `[q]` 退出；
+- `all` 不再写 `.env`，只做 check → deps → pi → prefetch，最后提示 `launch`；
+- README 改成一条启动命令：`whiten-setup launch`。
+
+本机按要求未启动服务；新增 setup 单测（Key 为空不算已配置），当前基线
+Rust 99 单测（lib 91 + rt 2 + setup 6）+ 30 集成（1 ignored）。
 
 ## 阶段 13 交付物（API 收口 + CLI + undo）
 

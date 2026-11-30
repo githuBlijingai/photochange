@@ -13,7 +13,7 @@
 | 计划书 | `/home/lijinghai/DS Bot/whiten/PLAN.md`（v5.2，17 个阶段） |
 | 进度表 | `/home/lijinghai/DS Bot/whiten/PROGRESS.md` |
 | 开发记录 | `/home/lijinghai/DS Bot/whiten/docs/`（本目录） |
-| 决策记录 | `/home/lijinghai/DS Bot/whiten/docs/decisions.md`（D-001 ~ D-043） |
+| 决策记录 | `/home/lijinghai/DS Bot/whiten/docs/decisions.md`（D-001 ~ D-044） |
 | Rust 后端 | `backend/src/`：`api.rs`（HTTP）、`session.rs`（会话/undo）、`guard.rs`（白名单/配额）、`worker/`（子进程协议）、`weights.rs`（外部权重自动下载）、`memory/`（记忆层） |
 | Python worker | `worker/whiten_worker/`：`__main__.py`（JSONL 主循环）、`ops.py`、`whiten.py`、`teeth.py`、`landmarks.py`、`parse.py`、`qa.py`、`identity.py`、`restore.py`、`view.py`、`prefetch.py`、`qc.py`、`gate.py`、`models/` |
 | 模型权重 | `models/`（813MB，含 104MB MUSIQ、271MB GPEN；`models/hf/` Swin2SR 93MB） |
@@ -61,7 +61,7 @@ Pi 运行时与 launch 的查找顺序见 `docs/17-wizard.md` 第 9 节。
 
 当前测试基线：
 
-- Rust：`98` 单测（lib 91 + rt 2 + setup 5）+ `30` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
+- Rust：`99` 单测（lib 91 + rt 2 + setup 6）+ `30` 集成（1 项 `#[ignore]` 需真模型），**0 warning**
 - Python：`159` 项（1 skipped，真模型用例需 `WHITEN_RUN_SLOW=1`）
 
 ## 3. 剩余：2 个编号阶段（15–16）
