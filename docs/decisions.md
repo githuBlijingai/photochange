@@ -172,3 +172,18 @@
   退还变更配额。`teeth_whiten` 只允许 `region=teeth`，`eye_brighten` 只允许
   `region=eye_white`，传错直接 400。
 - 代价：Agent 需要换图或换参数，不能靠重试；换来的是不会出现"眼睛被涂白"的产物。
+
+## D-023 产物先暂存，生成+校验通过才提交（指针在推理期间不动）
+
+- 背景：原实现是 `add_artifact` 先登记产物并把指针移到它身上，再让 worker 去写
+  文件。推理期间 `current` 指向的是一个还没写完（甚至不存在）的文件；`/qc`、
+  `GET /session` 直接读指针，读到的是半成品。CPU 上超分要几分钟，这个窗口很大；
+  阶段 9 给 QC 做独立快通道后，窗口会从"被队列堵住"变成"真的读到半成品"。
+- 决定：产物分两段。`begin_artifact` 只登记到 `Session::staging`（不动指针、
+  不进 `artifacts`）；worker 写 `staging.path`；生成并（可选）验证通过后
+  `commit_artifact` 追加进产物列表、移动指针、写 meta。失败或客户端断连走
+  `discard_staging`：删文件和掩膜，指针原地不动。
+- 细节：`/session` 响应新增 `staging` 字段，客户端据此区分"正在生成"和"已完成"；
+  同一会话已有 staging 时再开会返回 409 conflict（正常路径由 `op_lock` 串行挡住）。
+- 代价：成功后多一次 `commit_artifact()` 调用，忘了它就等于产物白做——所以
+  `PendingArtifact` 的 Drop 守卫改成回滚 staging，且单测覆盖"提交/回滚/指针不动"。

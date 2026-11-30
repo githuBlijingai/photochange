@@ -7,7 +7,7 @@
 
 1. `PLAN.md` —— 需求、架构、17 个阶段的验收标准（唯一需求来源，不要自立需求）。
 2. `PROGRESS.md` —— 已完成到哪、每阶段的验收证据。
-3. `docs/decisions.md` —— D-001~D-022，**只追加、不改写**。动手前先看有没有已拍板的决策。
+3. `docs/decisions.md` —— D-001~D-023，**只追加、不改写**。动手前先看有没有已拍板的决策。
 4. `docs/10-status.md` —— 里程碑快照（走到哪、还剩什么、已知边角）。
 
 ## 硬边界（不要破）
@@ -52,7 +52,7 @@ WHITEN_RUN_SLOW=1 WHITEN_MODELS_DIR=../models ../.venv/bin/python -m unittest di
 WHITEN_SKIP_MODEL_TESTS=1 ../.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-当前基线：Rust 75 单测 + 9 集成（1 ignored）、0 warning；Python 107 项（1 skipped）。
+当前基线：Rust 78 单测 + 9 集成（1 ignored）、0 warning；Python 107 项（1 skipped）。
 
 ## 千万不要提交
 

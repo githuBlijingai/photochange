@@ -30,7 +30,7 @@
 待做 **9 个**：8 定位+oneclick → 9 常驻池与队列 → 10 质量评估+pose 进 gate → 11 身份一致性 →
 12 人脸修复 → 13 API 收口+rt CLI+undo → 14 终端向导 → 15 Pi 接入+裁片自检 → 16 端到端+阈值标定。
 
-测试基线：Rust `75` 单测 + `9` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `107` 项。
+测试基线：Rust `78` 单测 + `9` 集成（1 项需真模型，`#[ignore]`），0 warning；Python `107` 项。
 
 ## 目录结构
 
@@ -62,7 +62,7 @@ export RUSTUP_HOME="/home/lijinghai/DS Bot/.rustup"
 export CARGO_HOME="/home/lijinghai/DS Bot/.cargo"
 export PATH="/home/lijinghai/DS Bot/.cargo/bin:$PATH"
 
-cargo test                                     # 75 单测 + 9 集成
+cargo test                                     # 78 单测 + 9 集成
 cd worker && ../.venv/bin/python -m unittest discover -s tests -t .
 
 # 起服务

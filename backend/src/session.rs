@@ -95,6 +95,12 @@ pub struct Session {
     pub artifacts: Vec<Artifact>,
     /// 0 = 原图；n = `artifacts[n-1]`。
     pub pointer: usize,
+    /// 正在生成、还没提交的产物。
+    ///
+    /// 推理期间它不在 `artifacts` 里、指针也不动——所以这期间 `current_path()`
+    /// 仍然指向上一次成功的图，QC / 读取看到的都是完整状态。生成并验证成功后由
+    /// `commit_artifact` 一次性提交。
+    pub staging: Option<Artifact>,
     pub quota: Quota,
     pub created_at: DateTime<Utc>,
     /// 原图（还没有产物）时的 QC 结果。
@@ -126,6 +132,7 @@ impl Session {
             gate: None,
             artifacts: Vec::new(),
             pointer: 0,
+            staging: None,
             quota: Quota::new(),
             created_at: Utc::now(),
             last_qc: None,
@@ -193,17 +200,30 @@ impl Session {
         }
     }
 
-    /// 分配下一个产物路径并登记。文件由 worker 按这个路径写入。
-    pub fn add_artifact(
+    /// 开始一个产物，登记为 **暂存**（staging），不动指针、不进 `artifacts`。
+    ///
+    /// 文件由 worker 按返回的路径写入。这期间 `current_path()` 仍指向上一次成功的
+    /// 图，所以并发的 `/qc`、`GET /session` 不会读到半成品。生成并校验通过后，
+    /// 调用方必须 `commit_artifact()` 才真正生效；失败或断连走 `discard_staging()`。
+    pub fn begin_artifact(
         &mut self,
         kind: &str,
         width: u32,
         height: u32,
         reason: Option<String>,
     ) -> AppResult<Artifact> {
+        if self.staging.is_some() {
+            return Err(AppError::conflict(
+                "已有正在生成的产物，同一会话的变更必须串行",
+            ));
+        }
         let seq = self.artifacts.len() as u32 + 1;
         let name = format!("{seq:02}_{kind}.png");
         let path = self.artifact_dir().join(name);
+        // 上次崩溃/断连可能留下同名半成品：先清掉，别让它冒充已完成产物。
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
         let artifact = Artifact {
             seq,
             kind: kind.to_string(),
@@ -216,30 +236,60 @@ impl Session {
             boundaries: None,
             mask: None,
         };
-        self.artifacts.push(artifact.clone());
-        self.pointer = self.artifacts.len();
+        self.staging = Some(artifact.clone());
         Ok(artifact)
     }
 
-    /// 回填当前产物的真实尺寸（woker 跑完才知道）。
+    /// 正在生成的产物（没有就是 None）。QC 结论、掩膜都先挂到它身上。
+    pub fn staging_artifact(&self) -> Option<&Artifact> {
+        self.staging.as_ref()
+    }
+
+    /// 回填暂存产物的真实尺寸（worker 跑完才知道）。
     pub fn finish_artifact(&mut self, width: u32, height: u32) {
-        if let Some(artifact) = self.artifacts.get_mut(self.pointer.wrapping_sub(1)) {
+        if let Some(artifact) = self.staging.as_mut() {
             artifact.width = width;
             artifact.height = height;
         }
     }
 
-    /// 执行失败时撤掉刚登记的产物，指针退回上一版。
-    pub fn discard_last_artifact(&mut self) -> Option<PathBuf> {
-        let artifact = self.artifacts.pop()?;
+    /// 提交暂存产物：追加进 `artifacts` 并移动指针。
+    /// **只有生成与校验都通过后才该调用**。
+    pub fn commit_artifact(&mut self) -> Option<Artifact> {
+        let artifact = self.staging.take()?;
+        self.artifacts.push(artifact.clone());
         self.pointer = self.artifacts.len();
+        Some(artifact)
+    }
+
+    /// 放弃暂存产物：删掉它的文件和掩膜，指针原地不动。
+    pub fn discard_staging(&mut self) -> Option<PathBuf> {
+        let artifact = self.staging.take()?;
         let _ = fs::remove_file(&artifact.path);
+        if let Some(mask) = artifact.mask.as_ref() {
+            let _ = fs::remove_file(mask);
+        }
+        // mask 文件名带产物序号，worker 也可能写完 mask 却没写产物。
+        let mask = self
+            .masks_dir()
+            .join(format!("{:02}_{}.png", artifact.seq, artifact.kind));
+        let _ = fs::remove_file(mask);
         Some(artifact.path)
     }
 
-    /// 记录当前产物的 tile 网格（超分专用）。
+    /// "这一步"的挂载目标：优先暂存产物，其次当前已完成产物。
+    fn target_mut(&mut self) -> Option<&mut Artifact> {
+        let pointer = self.pointer;
+        match self.staging.as_mut() {
+            Some(artifact) => Some(artifact),
+            None if pointer > 0 => self.artifacts.get_mut(pointer - 1),
+            None => None,
+        }
+    }
+
+    /// 记录这一步产物的 tile 网格（超分专用）。
     pub fn set_boundaries(&mut self, boundaries: serde_json::Value) {
-        if let Some(artifact) = self.artifacts.get_mut(self.pointer.wrapping_sub(1)) {
+        if let Some(artifact) = self.target_mut() {
             artifact.boundaries = Some(boundaries);
         }
     }
@@ -249,9 +299,9 @@ impl Session {
         self.current_artifact().and_then(|a| a.boundaries.clone())
     }
 
-    /// 给当前产物挂上区域掩膜（必须在 save_meta 之前调用）。
+    /// 给这一步产物挂上区域掩膜（暂存期挂暂存产物）。
     pub fn set_mask(&mut self, path: PathBuf) {
-        if let Some(artifact) = self.artifacts.get_mut(self.pointer.wrapping_sub(1)) {
+        if let Some(artifact) = self.target_mut() {
             artifact.mask = Some(path);
         }
     }
@@ -263,13 +313,14 @@ impl Session {
             .filter(|p| p.exists())
     }
 
-    /// 把一次 QC 结果挂到当前产物上；没有产物（还在原图）时挂到会话级。
+    /// 把一次 QC 结果挂到这一步的产物上：暂存期挂暂存产物，
+    /// 否则挂当前产物；还没有产物（还在原图）时挂到会话级。
     pub fn attach_qc(&mut self, qc: serde_json::Value) {
-        if self.pointer == 0 {
+        if self.staging.is_none() && self.pointer == 0 {
             self.last_qc = Some(qc);
             return;
         }
-        if let Some(artifact) = self.artifacts.get_mut(self.pointer - 1) {
+        if let Some(artifact) = self.target_mut() {
             artifact.qc = Some(qc);
         }
     }
@@ -311,13 +362,14 @@ impl Session {
     }
 
     /// 几何算子会改画布：清空 masks、裁片与全部产物，回到原图。
-    /// 调用方应随后立刻 `add_artifact` 写入几何变换结果。
+    /// 调用方应随后立刻 `begin_artifact` 写入几何变换结果。
     pub fn reset_geometry(&mut self) -> AppResult<()> {
         clear_dir(&self.masks_dir())?;
         clear_dir(&self.crops_dir())?;
         clear_dir(&self.artifact_dir())?;
         self.artifacts.clear();
         self.pointer = 0;
+        self.staging = None;
         Ok(())
     }
 
@@ -368,6 +420,9 @@ impl Session {
             "gate": self.gate,
             "pointer": self.pointer,
             "current": self.current_path().display().to_string(),
+            // 推理中的产物：客户端据此区分"正在生成"和"已完成"，
+            // `current` 始终是上一次成功的图。
+            "staging": self.staging.as_ref().map(Artifact::to_json),
             "artifacts": self.artifacts.iter().map(Artifact::to_json).collect::<Vec<_>>(),
             "undo_depth": self.pointer,
             "last_qc": self.last_qc,
@@ -433,9 +488,9 @@ impl Drop for PendingArtifact {
             return;
         }
         if let Ok(mut guard) = self.session.lock() {
-            if guard.discard_last_artifact().is_some() {
+            if guard.discard_staging().is_some() {
                 let _ = guard.save_meta();
-                tracing::warn!("产物未提交（请求被取消），已撤回并回退指针");
+                tracing::warn!("产物未提交（请求被取消），已撤回暂存产物，指针未动");
             }
         }
     }
@@ -566,6 +621,14 @@ mod tests {
         (dir, cfg)
     }
 
+    /// 测试用：直接造一个"已完成"的产物（开始 → 回填尺寸 → 提交）。
+    fn done(s: &mut Session, kind: &str, w: u32, h: u32, reason: Option<String>) -> AppResult<Artifact> {
+        let artifact = s.begin_artifact(kind, w, h, reason)?;
+        s.finish_artifact(w, h);
+        s.commit_artifact();
+        Ok(artifact)
+    }
+
     fn png_bytes() -> Vec<u8> {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         v.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
@@ -629,10 +692,10 @@ mod tests {
     fn artifacts_are_numbered_and_pointer_moves() {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
-        let a = s.add_artifact("sr", 2048, 1365, None).unwrap();
+        let a = done(&mut s, "sr", 2048, 1365, None).unwrap();
         assert_eq!(a.seq, 1);
         assert!(a.path.ends_with("artifacts/01_sr.png"));
-        let b = s.add_artifact("retouch", 2048, 1365, Some("磨皮一次".into())).unwrap();
+        let b = done(&mut s, "retouch", 2048, 1365, Some("磨皮一次".into())).unwrap();
         assert_eq!(b.seq, 2);
         assert_eq!(s.pointer, 2);
         assert_eq!(s.current_path(), b.path);
@@ -642,8 +705,8 @@ mod tests {
     fn undo_walks_back_and_stops_at_original() {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
-        s.add_artifact("sr", 2048, 1365, None).unwrap();
-        s.add_artifact("retouch", 2048, 1365, None).unwrap();
+        done(&mut s, "sr", 2048, 1365, None).unwrap();
+        done(&mut s, "retouch", 2048, 1365, None).unwrap();
 
         assert_eq!(s.undo().unwrap(), s.artifacts[0].path);
         assert_eq!(s.undo().unwrap(), s.original);
@@ -657,7 +720,7 @@ mod tests {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
         fs::write(s.masks_dir().join("skin.png"), b"mask").unwrap();
-        s.add_artifact("retouch", 2048, 1365, None).unwrap();
+        done(&mut s, "retouch", 2048, 1365, None).unwrap();
         s.undo().unwrap();
         assert_eq!(
             fs::read_dir(s.masks_dir()).unwrap().count(),
@@ -672,10 +735,10 @@ mod tests {
         let mut s = make_session(&cfg, dir.path());
         assert!(s.reference_is_comparable(), "还在原图时参照可比");
 
-        s.add_artifact("retouch", 2048, 1365, None).unwrap();
+        done(&mut s, "retouch", 2048, 1365, None).unwrap();
         assert!(s.reference_is_comparable(), "同尺寸产物可以和原图比");
 
-        s.add_artifact("upscale", 4096, 2730, None).unwrap();
+        done(&mut s, "upscale", 4096, 2730, None).unwrap();
         assert!(
             !s.reference_is_comparable(),
             "尺寸变了就不能逐像素比，否则 QC 会误报 size_match fail"
@@ -686,7 +749,7 @@ mod tests {
     fn boundaries_roundtrip_on_artifact() {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
-        s.add_artifact("upscale", 2048, 1365, None).unwrap();
+        done(&mut s, "upscale", 2048, 1365, None).unwrap();
         assert!(s.current_boundaries().is_none());
         s.set_boundaries(serde_json::json!({"xs": [1024], "ys": [1024]}));
         let got = s.current_boundaries().unwrap();
@@ -699,7 +762,7 @@ mod tests {
     fn mask_is_scoped_to_artifact_and_dropped_on_undo() {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
-        s.add_artifact("whiten", 100, 100, None).unwrap();
+        done(&mut s, "whiten", 100, 100, None).unwrap();
         let path = s.masks_dir().join("skin.png");
         fs::write(&path, b"mask").unwrap();
         s.set_mask(path.clone());
@@ -718,12 +781,12 @@ mod tests {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
 
-        s.add_artifact("whiten", 100, 100, None).unwrap();
+        done(&mut s, "whiten", 100, 100, None).unwrap();
         let first = s.masks_dir().join("01_whiten.png");
         fs::write(&first, b"1").unwrap();
         s.set_mask(first.clone());
 
-        s.add_artifact("brighten", 100, 100, None).unwrap();
+        done(&mut s, "brighten", 100, 100, None).unwrap();
         let second = s.masks_dir().join("02_brighten.png");
         fs::write(&second, b"2").unwrap();
         s.set_mask(second.clone());
@@ -745,8 +808,8 @@ mod tests {
         let mut s = make_session(&cfg, dir.path());
         fs::write(s.masks_dir().join("skin.png"), b"mask").unwrap();
         fs::write(s.crops_dir().join("face0_512.png"), b"crop").unwrap();
-        s.add_artifact("sr", 2048, 1365, None).unwrap();
-        s.add_artifact("whiten", 2048, 1365, None).unwrap();
+        done(&mut s, "sr", 2048, 1365, None).unwrap();
+        done(&mut s, "whiten", 2048, 1365, None).unwrap();
         assert_eq!(s.pointer, 2);
 
         s.reset_geometry().unwrap();
@@ -763,7 +826,7 @@ mod tests {
     fn meta_is_atomic_and_parses() {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
-        s.add_artifact("sr", 2048, 1365, None).unwrap();
+        done(&mut s, "sr", 2048, 1365, None).unwrap();
         s.save_meta().unwrap();
         let meta_path = s.dir.join("meta.json");
         assert!(meta_path.exists());
@@ -817,9 +880,10 @@ mod tests {
     fn pending_artifact_rolls_back_on_drop() {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
-        s.add_artifact("upscale", 0, 0, None).unwrap();
-        let path = s.artifacts[0].path.clone();
-        std::fs::write(&path, b"half written").unwrap();
+        // 完成一版，再开一个暂存的：断连只能撤回暂存，不能动已完成的。
+        let first = done(&mut s, "retouch", 2048, 1365, None).unwrap();
+        let staging = s.begin_artifact("upscale", 0, 0, None).unwrap();
+        std::fs::write(&staging.path, b"half written").unwrap();
 
         let store = SessionStore::new();
         let shared = store.insert(s);
@@ -827,16 +891,71 @@ mod tests {
         drop(pending); // 模拟客户端断开，future 被 drop
 
         let guard = shared.lock().unwrap();
-        assert_eq!(guard.pointer, 0, "指针必须退回");
-        assert!(guard.artifacts.is_empty(), "产物必须撤销");
-        assert!(!path.exists(), "半成品文件必须删掉");
+        assert_eq!(guard.pointer, 1, "指针必须原地不动");
+        assert_eq!(guard.artifacts.len(), 1, "已完成产物必须保留");
+        assert!(guard.staging.is_none(), "暂存产物必须撤掉");
+        assert!(!staging.path.exists(), "半成品文件必须删掉");
+        assert_eq!(guard.current_path(), first.path, "当前图仍是上一次成功的");
+    }
+
+    #[test]
+    fn staging_keeps_current_until_committed() {
+        let (dir, cfg) = test_config();
+        let mut s = make_session(&cfg, dir.path());
+        let first = done(&mut s, "retouch", 2048, 1365, None).unwrap();
+
+        let staging = s.begin_artifact("whiten", 0, 0, None).unwrap();
+        assert_eq!(s.pointer, 1, "登记暂存不移动指针");
+        assert_eq!(s.artifacts.len(), 1, "暂存不进产物列表");
+        assert_eq!(s.current_path(), first.path, "推理期间 current 还是旧图");
+        assert_eq!(s.staging_artifact().unwrap().seq, 2);
+        assert_eq!(s.to_json()["staging"]["seq"], 2);
+
+        s.finish_artifact(2048, 1365);
+        let committed = s.commit_artifact().unwrap();
+        assert_eq!(committed.width, 2048);
+        assert_eq!(s.pointer, 2);
+        assert_eq!(s.current_path(), staging.path);
+        assert!(s.to_json()["staging"].is_null());
+    }
+
+    #[test]
+    fn discard_staging_keeps_pointer_and_removes_files() {
+        let (dir, cfg) = test_config();
+        let mut s = make_session(&cfg, dir.path());
+        let first = done(&mut s, "retouch", 2048, 1365, None).unwrap();
+
+        let staging = s.begin_artifact("whiten", 0, 0, None).unwrap();
+        std::fs::write(&staging.path, b"partial").unwrap();
+        let mask = s.masks_dir().join(format!("{:02}_whiten.png", staging.seq));
+        std::fs::write(&mask, b"mask").unwrap();
+        s.set_mask(mask.clone());
+
+        s.discard_staging().unwrap();
+        assert_eq!(s.pointer, 1);
+        assert_eq!(s.artifacts.len(), 1);
+        assert_eq!(s.current_path(), first.path);
+        assert!(!staging.path.exists());
+        assert!(!mask.exists(), "暂存的掩膜也要一起删");
+        assert_eq!(s.to_json()["staging"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn second_begin_while_staging_is_conflict() {
+        let (dir, cfg) = test_config();
+        let mut s = make_session(&cfg, dir.path());
+        s.begin_artifact("whiten", 0, 0, None).unwrap();
+        assert_eq!(
+            s.begin_artifact("retouch", 0, 0, None).unwrap_err().code(),
+            "conflict"
+        );
     }
 
     #[test]
     fn pending_artifact_survives_when_committed() {
         let (dir, cfg) = test_config();
         let mut s = make_session(&cfg, dir.path());
-        s.add_artifact("retouch", 2048, 1365, None).unwrap();
+        s.begin_artifact("retouch", 0, 0, None).unwrap();
 
         let store = SessionStore::new();
         let shared = store.insert(s);
@@ -844,8 +963,11 @@ mod tests {
         pending.commit();
 
         let guard = shared.lock().unwrap();
-        assert_eq!(guard.pointer, 1);
-        assert_eq!(guard.artifacts.len(), 1);
+        assert!(
+            guard.staging.is_some(),
+            "守卫已 commit 就不再回滚，产物由调用方自己提交"
+        );
+        assert_eq!(guard.pointer, 0, "还没 commit_artifact，指针停在原图");
     }
 
     #[test]

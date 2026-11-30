@@ -374,7 +374,7 @@ async fn upscale(
         let mut guard = session.lock().expect("session mutex poisoned");
         guard.quota.spend_upscale()?;
         let input = guard.current_path();
-        let artifact = guard.add_artifact("upscale", 0, 0, Some("4x 超分".to_string()))?;
+        let artifact = guard.begin_artifact("upscale", 0, 0, Some("4x 超分".to_string()))?;
         (input, artifact.path)
     };
 
@@ -402,6 +402,7 @@ async fn upscale(
                 if let Some(tiles) = result.get("tiles") {
                     guard.set_boundaries(tiles.clone());
                 }
+                guard.commit_artifact();
                 guard.save_meta()?;
                 guard.to_json()
             };
@@ -412,7 +413,7 @@ async fn upscale(
         Err(err) => {
             let mut guard = session.lock().expect("session mutex poisoned");
             guard.quota.refund_upscale();
-            guard.discard_last_artifact();
+            guard.discard_staging();
             let _ = guard.save_meta();
             Err(err)
         }
@@ -538,7 +539,7 @@ async fn retouch(
         }
         guard.quota.spend_change(Op::Smooth)?;
         let input = guard.current_path();
-        let artifact = guard.add_artifact("retouch", 0, 0, Some(format!("磨皮 degree={degree}")))?;
+        let artifact = guard.begin_artifact("retouch", 0, 0, Some(format!("磨皮 degree={degree}")))?;
         let mask = guard
             .masks_dir()
             .join(format!("{:02}_skin.png", artifact.seq));
@@ -570,6 +571,7 @@ async fn retouch(
                 if let Some(given) = &req.faces {
                     guard.faces_data = Some(given.clone());
                 }
+                guard.commit_artifact();
                 guard.save_meta()?;
                 guard.to_json()
             };
@@ -581,7 +583,7 @@ async fn retouch(
             // 显式回滚一次，随后守卫 drop 时发现没有产物可撤，是安全的空操作。
             let mut guard = session.lock().expect("session mutex poisoned");
             guard.quota.refund_change(Op::Smooth);
-            guard.discard_last_artifact();
+            guard.discard_staging();
             let _ = guard.save_meta();
             drop(guard);
             Err(err)
@@ -657,7 +659,7 @@ async fn whiten(State(state): State<AppState>, Json(req): Json<WhitenReq>) -> Ap
         guard.ensure_op_allowed(Op::Whiten, region)?;
         guard.quota.spend_change(Op::Whiten)?;
         let input = guard.current_path();
-        let artifact = guard.add_artifact(
+        let artifact = guard.begin_artifact(
             "whiten",
             0,
             0,
@@ -701,18 +703,18 @@ async fn whiten(State(state): State<AppState>, Json(req): Json<WhitenReq>) -> Ap
                         guard.faces = arr.len();
                     }
                 }
+                guard.commit_artifact();
                 guard.save_meta()?;
                 guard.to_json()
             };
             pending.commit();
-            tracing::info!(%width, %height, strength, "美白完成");
-            Ok(Json(json!({ "session": view, "result": result })))
+            tracing::info!(%width, %height, strength, "美白完成");            Ok(Json(json!({ "session": view, "result": result })))
         }
         Err(err) => {
             let mut guard = session.lock().expect("session mutex poisoned");
             // 失败没有产物，这次尝试不该占变更额度。
             guard.quota.refund_change(Op::Whiten);
-            guard.discard_last_artifact();
+            guard.discard_staging();
             let _ = guard.save_meta();
             drop(guard);
             Err(err)
@@ -814,7 +816,7 @@ async fn apply_op(
         guard.ensure_op_allowed(op, region)?;
         guard.quota.spend_change(op)?;
         let input = guard.current_path();
-        let artifact = guard.add_artifact(
+        let artifact = guard.begin_artifact(
             op.as_str(),
             0,
             0,
@@ -869,6 +871,7 @@ async fn apply_op(
                         guard.faces = arr.len();
                     }
                 }
+                guard.commit_artifact();
                 guard.save_meta()?;
                 guard.to_json()
             };
@@ -879,7 +882,7 @@ async fn apply_op(
         Err(err) => {
             let mut guard = session.lock().expect("session mutex poisoned");
             guard.quota.refund_change(op);
-            guard.discard_last_artifact();
+            guard.discard_staging();
             let _ = guard.save_meta();
             drop(guard);
             Err(err)

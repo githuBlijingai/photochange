@@ -92,3 +92,43 @@ HTTP 冒烟：
 | 128→512 超分后 `/qc` | pass，只有 `seam`/`clipping`/`noise`，没有 `size_match` |
 | 磨皮后 `/qc` | `roi_outside_identical` = 0 |
 | undo | masks 目录清空 |
+
+---
+
+## 第二轮：产物"先登记后生成"的窗口（D-023）
+
+### 7. 推理期间指针指向半成品
+
+原流程是三步：登记产物（指针立刻移过去）→ 让 worker 写文件 → 回填尺寸。
+问题出在中间那步：**指针已经指向一个还没写完的文件**。
+
+- `GET /session` 的 `current` 是它，客户端可能拿去显示或当输入；
+- `/qc` 直接读当前指针，读到的可能是 0 字节、也可能是写了一半的 PNG；
+- CPU 上超分要 4 分钟，这个窗口不是毫秒级；
+- 阶段 9 给 QC 做独立快通道后，QC 不再被模型队列堵住，反而**每次推理都会读到半成品**。
+
+修复：产物拆成"暂存"和"已完成"两段。
+
+```
+begin_artifact  → Session::staging（不动 pointer、不进 artifacts）
+worker 写文件    → staging.path
+commit_artifact → push 进 artifacts、pointer = len、写 meta
+discard_staging → 删文件+掩膜，pointer 原地不动
+```
+
+`set_mask` / `set_boundaries` / `attach_qc` 统一走 `target_mut()`：有暂存就挂暂存，
+否则挂当前产物。`/session` 新增 `staging` 字段，客户端能区分"正在生成"和"已完成"。
+
+### 冒烟证据（18781 端口，真 worker）
+
+| 场景 | 结果 |
+|---|---|
+| 超分进行中 `GET /session` | `pointer 0`、`current original.png`、`staging {seq:1,kind:"upscale"}` |
+| 超分进行中 `/qc` | 请求排在 worker 队列后面（阶段 9 的快通道问题），**没有**读到半成品 |
+| 中断客户端连接 | `staging: null`、`pointer 0`、`artifacts/` 空目录 |
+| `/op brighten` 成功 | `pointer 1`，产物 512×512，mask 已挂，自动 QC 有结论 |
+| `teeth_whiten` 无人脸（422） | `pointer 1` 不变、`staging null`、`changes_used` 不变（退额度） |
+
+单测：`staging_keeps_current_until_committed`、`discard_staging_keeps_pointer_and_removes_files`、
+`second_begin_while_staging_is_conflict`、`pending_artifact_rolls_back_on_drop`（改成断言
+"只撤暂存、已完成产物保留"）。

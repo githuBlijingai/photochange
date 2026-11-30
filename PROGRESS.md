@@ -33,6 +33,12 @@
 修掉 6 个：多脸取错对象、断连产物悬空、同会话并发交错、undo 后 mask 残留、
 超分 tile 网格未落盘导致从没查过接缝、尺寸变化仍比逐像素。
 
+补丁（2026-11-29，D-023）：**产物先暂存、生成+校验通过才提交**。原流程先登记产物再生成，
+推理期间 `current` 指向半成品；现在 `begin_artifact` 只写 `staging`、不动指针，
+`commit_artifact` 才推进，断连/失败 `discard_staging` 原地回滚。
+证据：超分进行中 `GET /session` 显示 `pointer 0 / current original.png / staging {seq:1,upscale}`；
+中断连接后 `staging null`、`artifacts/` 空目录。Rust `78` 单测 + `9` 集成、0 warning。
+
 ## 阶段 7 交付物（牙齿 + 眼白）
 
 ```
